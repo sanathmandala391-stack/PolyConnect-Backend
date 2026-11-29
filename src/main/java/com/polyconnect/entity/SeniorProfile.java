@@ -43,6 +43,15 @@ public class SeniorProfile {
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt = LocalDateTime.now();
 
+    @Transient
+    private String semester;
+
+    @Transient
+    private String branchName;
+
+    @Transient
+    private String collegeName;
+
     public SeniorProfile() {}
 
     public Long getId() { return id; }
@@ -77,4 +86,31 @@ public class SeniorProfile {
 
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
+
+    public String getSemester() {
+        if (semester != null) return semester;
+        if (user instanceof Student) {
+            return ((Student) user).getCurrentSemester();
+        }
+        return null;
+    }
+    public void setSemester(String semester) { this.semester = semester; }
+
+    public String getBranchName() {
+        if (branchName != null) return branchName;
+        if (user != null && user.getBranch() != null) {
+            return user.getBranch().getName();
+        }
+        return null;
+    }
+    public void setBranchName(String branchName) { this.branchName = branchName; }
+
+    public String getCollegeName() {
+        if (collegeName != null) return collegeName;
+        if (user != null && user.getCollege() != null) {
+            return user.getCollege().getName();
+        }
+        return null;
+    }
+    public void setCollegeName(String collegeName) { this.collegeName = collegeName; }
 }
