@@ -67,6 +67,12 @@
             return ResponseEntity.ok(result);
         }
 
+        @GetMapping("/student-details")
+        public ResponseEntity<Map<String, Object>> getStudentDetails(@RequestParam("pin") String pin) {
+            Map<String, Object> result = resultService.getStudentAttendanceReport(pin);
+            return ResponseEntity.ok(result);
+        }
+
 
 
         /**

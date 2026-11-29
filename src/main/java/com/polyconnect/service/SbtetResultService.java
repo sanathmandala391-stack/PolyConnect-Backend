@@ -54,6 +54,13 @@ public class SbtetResultService {
     }
 
     /**
+     * Stateless proxy call for Attendance Report / Student details.
+     */
+    public Map<String, Object> getStudentAttendanceReport(String pin) {
+        return sbtetClient.getAttendanceReport(pin);
+    }
+
+    /**
      * Stateless proxy call for Mid Results.
      */
     public Map<String, Object> fetchMidResults(int examTypeId, String pin, int schemeId, int semYearId) {
