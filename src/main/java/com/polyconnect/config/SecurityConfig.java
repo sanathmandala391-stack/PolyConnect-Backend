@@ -91,6 +91,8 @@ public class SecurityConfig implements WebMvcConfigurer {
                 .requestMatchers("/api/hod/**").hasRole("HOD")
                 // Student endpoints
                 .requestMatchers("/api/student/**").hasRole("STUDENT")
+                // Universal AI Student Assistant (STUDENT ONLY)
+                .requestMatchers("/api/ai/**").hasRole("STUDENT")
                 // Authenticated
                 .anyRequest().authenticated()
             );
