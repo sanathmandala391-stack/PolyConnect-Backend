@@ -43,11 +43,11 @@ public class NotificationTools {
         res.put("unreadCount", unread);
         res.put("totalNotifications", notifs.size());
         res.put("recentNotifications", notifs.stream().limit(5).map(n -> Map.of(
-            "title", n.getTitle(),
-            "message", n.getMessage(),
+            "title", n.getTitle() != null ? n.getTitle() : "",
+            "message", n.getMessage() != null ? n.getMessage() : "",
             "type", n.getType() != null ? n.getType() : "GENERAL",
-            "isRead", n.isRead(),
-            "date", n.getCreatedAt().toString()
+            "isRead", Boolean.TRUE.equals(n.getRead()),
+            "date", n.getCreatedAt() != null ? n.getCreatedAt().toString() : ""
         )).toList());
 
         return res;

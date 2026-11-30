@@ -141,6 +141,7 @@ public class Notification {
 
     public Boolean getRead() { return read; }
     public void setRead(Boolean read) { this.read = read; }
+    public Boolean isRead() { return Boolean.TRUE.equals(read); }
 
     public String getActionUrl() { return actionUrl; }
     public void setActionUrl(String actionUrl) { this.actionUrl = actionUrl; }
