@@ -9,6 +9,8 @@ import java.util.List;
 @Repository
 public interface AnnouncementRepository extends JpaRepository<Announcement, Long> {
     List<Announcement> findByTargetScopeOrderByPublishedAtDesc(String targetScope);
+    List<Announcement> findTop10ByTargetScopeOrderByPublishedAtDesc(String targetScope);
     List<Announcement> findByCollegeIdOrderByPublishedAtDesc(Long collegeId);
+    List<Announcement> findTop10ByCollegeIdOrderByPublishedAtDesc(Long collegeId);
     List<Announcement> findByCollegeIdAndBranchIdOrderByPublishedAtDesc(Long collegeId, Long branchId);
 }

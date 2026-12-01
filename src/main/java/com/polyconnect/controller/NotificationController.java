@@ -21,9 +21,12 @@ public class NotificationController {
     }
 
     @GetMapping
-    public ResponseEntity<List<Notification>> getNotifications() {
+    public ResponseEntity<List<Notification>> getNotifications(
+        @RequestParam(defaultValue = "0") int page,
+        @RequestParam(defaultValue = "50") int size
+    ) {
         Long userId = TenantContext.getCurrentUser().getId();
-        return ResponseEntity.ok(notificationService.getUserNotifications(userId));
+        return ResponseEntity.ok(notificationService.getUserNotifications(userId, page, size));
     }
 
     @GetMapping("/unread-count")

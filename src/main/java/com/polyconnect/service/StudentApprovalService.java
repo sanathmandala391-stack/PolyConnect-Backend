@@ -6,6 +6,7 @@ import com.polyconnect.entity.UserStatus;
 import com.polyconnect.exception.ResourceNotFoundException;
 import com.polyconnect.repository.StudentApprovalRepository;
 import com.polyconnect.repository.UserRepository;
+import com.polyconnect.security.CustomUserDetailsService;
 import com.polyconnect.security.TenantContext;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -18,15 +19,22 @@ public class StudentApprovalService {
 
     private final StudentApprovalRepository studentApprovalRepository;
     private final UserRepository userRepository;
+    private final CustomUserDetailsService userDetailsService;
 
-    public StudentApprovalService(StudentApprovalRepository studentApprovalRepository, UserRepository userRepository) {
+    public StudentApprovalService(
+        StudentApprovalRepository studentApprovalRepository,
+        UserRepository userRepository,
+        CustomUserDetailsService userDetailsService
+    ) {
         this.studentApprovalRepository = studentApprovalRepository;
         this.userRepository = userRepository;
+        this.userDetailsService = userDetailsService;
     }
 
     /**
      * Retrieves pending student registration approvals strictly scoped to authenticated HOD's college and branch.
      */
+    @Transactional(readOnly = true)
     public List<StudentApproval> getPendingStudentApprovalsForCurrentHod() {
         Long collegeId = TenantContext.getRequiredCollegeId();
         Long branchId = TenantContext.getRequiredBranchId();
@@ -62,6 +70,7 @@ public class StudentApprovalService {
         }
 
         userRepository.save(student);
+        userDetailsService.evictUserCache(student.getUsername(), student.getEmail());
 
         return studentApprovalRepository.save(approval);
     }

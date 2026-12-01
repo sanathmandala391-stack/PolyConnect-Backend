@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.polyconnect.ai.rag.RagService;
 import com.polyconnect.ai.tools.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -13,6 +16,8 @@ import java.util.*;
 
 @Component
 public class UniversalStudentAgent {
+
+    private static final Logger log = LoggerFactory.getLogger(UniversalStudentAgent.class);
 
     private final AttendanceTools attendanceTools;
     private final ResultTools resultTools;
@@ -41,6 +46,8 @@ public class UniversalStudentAgent {
             AcademicTools academicTools,
             StudentActionTools actionTools,
             RagService ragService,
+            @Qualifier("aiRestClientBuilder") RestClient.Builder aiRestClientBuilder,
+            ObjectMapper objectMapper,
             @Value("${polyconnect.gemini.api-key:}") String apiKey,
             @Value("${polyconnect.gemini.model:gemini-3.6-flash}") String defaultModel
     ) {
@@ -58,11 +65,11 @@ public class UniversalStudentAgent {
         this.apiKey = (apiKey != null && !apiKey.isBlank()) ? apiKey.trim() : (envKey != null ? envKey.trim() : "");
         this.defaultModel = (defaultModel != null && !defaultModel.isBlank()) ? defaultModel.trim() : "gemini-3.6-flash";
 
-        this.restClient = RestClient.builder()
+        this.restClient = aiRestClientBuilder
                 .baseUrl("https://generativelanguage.googleapis.com/v1beta")
                 .defaultHeader("User-Agent", "PolyConnect-Universal-AI-Agent")
                 .build();
-        this.objectMapper = new ObjectMapper();
+        this.objectMapper = objectMapper;
     }
 
     public AgentResponse execute(String userMessage, List<Map<String, String>> conversationHistory) {
@@ -201,11 +208,11 @@ public class UniversalStudentAgent {
                         return new AgentResponse(text, toolsInvoked);
                     }
                 } catch (Exception ex) {
-                    System.err.println("Gemini model " + model + " encountered issue: " + ex.getMessage());
+                    log.warn("Gemini model {} encountered issue: {}", model, ex.getMessage());
                 }
             }
         } catch (Exception ex) {
-            ex.printStackTrace();
+            log.error("Universal agent execution error: {}", ex.getMessage());
         }
 
         return executeOfflineFallback(userMessage, toolsInvoked);

@@ -1,8 +1,11 @@
 package com.polyconnect.service;
 
+import com.polyconnect.config.CacheConfig;
 import com.polyconnect.entity.Announcement;
 import com.polyconnect.entity.User;
 import com.polyconnect.repository.AnnouncementRepository;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,14 +20,19 @@ public class AnnouncementService {
         this.announcementRepository = announcementRepository;
     }
 
+    @Cacheable(cacheNames = CacheConfig.PUBLIC_ANNOUNCEMENTS_CACHE, key = "'STATEWIDE'")
+    @Transactional(readOnly = true)
     public List<Announcement> getPublicAnnouncements() {
         return announcementRepository.findByTargetScopeOrderByPublishedAtDesc("STATEWIDE");
     }
 
+    @Cacheable(cacheNames = CacheConfig.PUBLIC_ANNOUNCEMENTS_CACHE, key = "'COLLEGE_' + #collegeId")
+    @Transactional(readOnly = true)
     public List<Announcement> getCollegeAnnouncements(Long collegeId) {
         return announcementRepository.findByCollegeIdOrderByPublishedAtDesc(collegeId);
     }
 
+    @CacheEvict(cacheNames = CacheConfig.PUBLIC_ANNOUNCEMENTS_CACHE, allEntries = true)
     @Transactional
     public Announcement createAnnouncement(Announcement announcementInput, User publishedBy) {
         Announcement announcement = new Announcement();

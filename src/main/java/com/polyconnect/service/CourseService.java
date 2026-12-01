@@ -3,6 +3,7 @@ package com.polyconnect.service;
 
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.polyconnect.config.CacheConfig;
 import com.polyconnect.entity.CollegeCourse;
 import com.polyconnect.entity.Course;
 import com.polyconnect.integration.sbtet.SbtetClient;
@@ -10,6 +11,8 @@ import com.polyconnect.repository.CollegeCourseRepository;
 import com.polyconnect.repository.CourseRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -64,6 +67,7 @@ public class CourseService {
 //        return count;
 //    }
 
+    @CacheEvict(cacheNames = {CacheConfig.COURSES_CACHE, CacheConfig.COLLEGE_COURSES_CACHE, CacheConfig.SBTET_DISCOVERY_CACHE}, allEntries = true)
     @Transactional
     public int syncCourses() {
         JsonNode response = sbtetClient.getAllCourses();
@@ -208,22 +212,30 @@ public class CourseService {
     // READS (what the frontend actually calls)
     // ---------------------------------------------------------
 
+    @Cacheable(cacheNames = CacheConfig.COURSES_CACHE, key = "'all'")
+    @Transactional(readOnly = true)
     public List<Course> getAllCourses() {
         return courseRepository.findAllByOrderByBranchNameAsc();
     }
 
+    @Cacheable(cacheNames = CacheConfig.COLLEGE_COURSES_CACHE, key = "'branch_' + #branchCode + '_' + #academicYear")
+    @Transactional(readOnly = true)
     public List<CollegeCourse> getCollegesForBranch(String branchCode, String academicYear) {
         return collegeCourseRepository.findByBranchCodeAndAcademicYearOrderByCollegeNameAsc(branchCode, academicYear);
     }
 
+    @Cacheable(cacheNames = CacheConfig.COLLEGE_COURSES_CACHE, key = "'college_' + #collegeCode + '_' + #academicYear")
+    @Transactional(readOnly = true)
     public List<CollegeCourse> getCoursesForCollege(String collegeCode, String academicYear) {
         return collegeCourseRepository.findByCollegeCodeAndAcademicYearOrderByCourseNameAsc(collegeCode, academicYear);
     }
 
+    @Cacheable(cacheNames = CacheConfig.SBTET_DISCOVERY_CACHE, key = "'academicYear'")
     public String getCurrentAcademicYearLive() {
         return sbtetClient.getCurrentAcademicYear();
     }
 
+    @Cacheable(cacheNames = CacheConfig.SBTET_DISCOVERY_CACHE, key = "'collegeSummary'")
     public List<Map<String, Object>> getCollegeSummary() {
         JsonNode table = sbtetClient.getCollegeSummary();
         List<Map<String, Object>> summary = new java.util.ArrayList<>();

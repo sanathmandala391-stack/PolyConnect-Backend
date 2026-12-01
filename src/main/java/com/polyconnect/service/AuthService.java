@@ -129,9 +129,9 @@ public class AuthService {
         return savedHod;
     }
 
+    @Transactional(readOnly = true)
     public User login(String identifier, String rawPassword) {
-        User user = userRepository.findByUsername(identifier)
-            .or(() -> userRepository.findByEmail(identifier))
+        User user = userRepository.findByUsernameOrEmailWithOrg(identifier)
             .orElseThrow(() -> new UnauthorizedException("Invalid username/PIN or password."));
 
         if (!passwordEncoder.matches(rawPassword, user.getPassword())) {

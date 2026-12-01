@@ -2,6 +2,9 @@ package com.polyconnect.integration.ai;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -15,23 +18,27 @@ import java.util.Map;
 @Component
 public class AiDoubtSolverClient {
 
+    private static final Logger log = LoggerFactory.getLogger(AiDoubtSolverClient.class);
+
     private final RestClient restClient;
     private final String apiKey;
     private final String modelName;
     private final ObjectMapper objectMapper;
 
     public AiDoubtSolverClient(
+            @Qualifier("aiRestClientBuilder") RestClient.Builder aiRestClientBuilder,
+            ObjectMapper objectMapper,
             @Value("${polyconnect.gemini.api-key:}") String apiKey,
             @Value("${polyconnect.gemini.model:gemini-3.6-flash}") String modelName
     ) {
         String envKey = System.getenv("GEMINI_API_KEY");
         this.apiKey = (apiKey != null && !apiKey.isBlank()) ? apiKey.trim() : (envKey != null ? envKey.trim() : "");
         this.modelName = (modelName != null && !modelName.isBlank()) ? modelName.trim() : "gemini-3.6-flash";
-        this.restClient = RestClient.builder()
+        this.restClient = aiRestClientBuilder
                 .baseUrl("https://generativelanguage.googleapis.com/v1beta")
                 .defaultHeader("User-Agent", "PolyConnect-SBTET-AI")
                 .build();
-        this.objectMapper = new ObjectMapper();
+        this.objectMapper = objectMapper;
     }
 
     public String solveDoubt(String subjectCode, String subjectName, String topic, String questionText, String base64Image) {
@@ -125,11 +132,11 @@ public class AiDoubtSolverClient {
                         }
                     }
                 } catch (Exception ex) {
-                    System.err.println("Model " + model + " failed, trying next: " + ex.getMessage());
+                    log.warn("Gemini model {} failed: {}", model, ex.getMessage());
                 }
             }
         } catch (Exception ex) {
-            ex.printStackTrace();
+            log.error("AI Doubt Solver error: {}", ex.getMessage());
         }
 
         return generateFallbackResponse(questionText);

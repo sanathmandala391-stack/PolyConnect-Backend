@@ -1,20 +1,37 @@
-#Production
+# Production Configuration (Optimized for TiDB Cloud + Render)
 spring:
   application:
     name: POLYCONNECT
   datasource:
-    url: ${SPRING_DATASOURCE_URL:${DB_URL:jdbc:mysql://${DB_HOST:gateway01.ap-southeast-1.prod.aws.tidbcloud.com}:${DB_PORT:4000}/${DB_NAME:defaultdb}?sslMode=VERIFY_IDENTITY&enabledTLSProtocols=TLSv1.2,TLSv1.3&serverTimezone=UTC}}
+    url: ${SPRING_DATASOURCE_URL:${DB_URL:jdbc:mysql://${DB_HOST:gateway01.ap-southeast-1.prod.aws.tidbcloud.com}:${DB_PORT:4000}/${DB_NAME:defaultdb}?sslMode=VERIFY_IDENTITY&enabledTLSProtocols=TLSv1.2,TLSv1.3&serverTimezone=UTC&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048&useServerPrepStmts=true&rewriteBatchedStatements=true&tcpKeepAlive=true}}
     username: ${DB_USER:ggqtWGnBNrw2Ea9.root}
     password: ${DB_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      pool-name: PolyConnectHikariPool
+      maximum-pool-size: ${HIKARI_MAX_POOL:5}
+      minimum-idle: ${HIKARI_MIN_IDLE:1}
+      connection-timeout: 10000
+      idle-timeout: 300000
+      max-lifetime: 1200000
+      keepalive-time: 120000
+      leak-detection-threshold: 15000
   jpa:
+    open-in-view: false
     hibernate:
       ddl-auto: validate
     show-sql: false
     properties:
       hibernate:
-        format_sql: true
+        format_sql: false
         dialect: org.hibernate.dialect.MySQLDialect
+        default_batch_fetch_size: 25
+        jdbc:
+          batch_size: 25
+          fetch_size: 50
+        order_inserts: true
+        order_updates: true
+        session.events.log.LOG_QUERIES_SLOWER_THAN_MS: 300
   mail:
     host: ${MAIL_HOST:smtp.gmail.com}
     port: ${MAIL_PORT:465}
@@ -46,14 +63,38 @@ server:
   port: ${PORT:8080}
   servlet:
     context-path: /
+  compression:
+    enabled: true
+    min-response-size: 1024
+    mime-types: application/json,application/xml,text/html,text/xml,text/plain,text/css,application/javascript
+  tomcat:
+    threads:
+      max: 60
+      min-spare: 5
+    accept-count: 100
+
 management:
   endpoints:
     web:
       exposure:
-        include: health
+        include: health,info,metrics
   endpoint:
     health:
-      show-details: never
+      show-details: when-authorized
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+      percentiles:
+        http.server.requests: 0.5,0.95,0.99
+
+logging:
+  level:
+    root: INFO
+    org.hibernate.SQL: WARN
+    org.hibernate.SQL_SLOW: WARN
+    com.zaxxer.hikari: INFO
+    com.polyconnect: INFO
 
 polyconnect:
   mail:
@@ -72,7 +113,7 @@ polyconnect:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,https://b64a-2409-40f0-6402-6754-cce6-9cdd-9d51-8c33.ngrok-free.app,https://0829-2409-40f0-6424-cfbb-a013-21f6-51ab-e26c.ngrok-free.app,https://polyconnect-two.vercel.app}
   sbtet:
     base-url: https://www.sbtet.telangana.gov.in/api/api
-    sync-cron: "0 */10 * * * ?" # Run daily at 2:00 AM
+    sync-cron: "${SBTET_SYNC_CRON:0 0 2 * * ?}" # Run daily at 2:00 AM off-peak (prevents DB/HTTP saturation every 10m)
   gemini:
     api-key: ${GEMINI_API_KEY:}
     model: ${GEMINI_MODEL:gemini-3.6-flash}

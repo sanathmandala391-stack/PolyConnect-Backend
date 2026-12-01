@@ -6,6 +6,7 @@ import com.polyconnect.entity.UserStatus;
 import com.polyconnect.exception.ResourceNotFoundException;
 import com.polyconnect.repository.HodApprovalRepository;
 import com.polyconnect.repository.UserRepository;
+import com.polyconnect.security.CustomUserDetailsService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,12 +18,19 @@ public class HodApprovalService {
 
     private final HodApprovalRepository hodApprovalRepository;
     private final UserRepository userRepository;
+    private final CustomUserDetailsService userDetailsService;
 
-    public HodApprovalService(HodApprovalRepository hodApprovalRepository, UserRepository userRepository) {
+    public HodApprovalService(
+        HodApprovalRepository hodApprovalRepository,
+        UserRepository userRepository,
+        CustomUserDetailsService userDetailsService
+    ) {
         this.hodApprovalRepository = hodApprovalRepository;
         this.userRepository = userRepository;
+        this.userDetailsService = userDetailsService;
     }
 
+    @Transactional(readOnly = true)
     public List<HodApproval> getPendingHodApprovals() {
         return hodApprovalRepository.findByStatus(UserStatus.PENDING);
     }
@@ -42,6 +50,7 @@ public class HodApprovalService {
         User hod = approval.getHod();
         hod.setStatus(newStatus);
         userRepository.save(hod);
+        userDetailsService.evictUserCache(hod.getUsername(), hod.getEmail());
 
         return hodApprovalRepository.save(approval);
     }

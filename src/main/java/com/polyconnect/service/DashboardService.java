@@ -4,8 +4,11 @@ import com.polyconnect.entity.*;
 import com.polyconnect.repository.*;
 import com.polyconnect.security.TenantContext;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,22 +48,27 @@ public class DashboardService {
     /**
      * Complete Student Overview Dashboard: Profile, Dual Attendance %, SGPA/CGPA, Unread Notifications, Badges.
      */
+    @Transactional(readOnly = true)
     public Map<String, Object> getStudentDashboard(Student student) {
         Map<String, Object> data = new HashMap<>();
         data.put("student", student);
 
-        attendanceRepository.findByStudentPin(student.getPin()).ifPresent(att -> {
-            data.put("attendance", att);
-        });
+        attendanceRepository.findByStudentPin(student.getPin()).ifPresent(att ->
+            data.put("attendance", att)
+        );
 
         data.put("unreadNotificationsCount", notificationRepository.countByUserIdAndReadFalse(student.getId()));
         data.put("badges", studentBadgeRepository.findByStudentId(student.getId()));
         reputationRepository.findById(student.getId()).ifPresent(rep -> data.put("reputation", rep));
 
-        // Scoped announcements
-        List<Announcement> announcements = announcementRepository.findByTargetScopeOrderByPublishedAtDesc("STATEWIDE");
+        // Bounded announcements (top 10 statewide + top 10 college)
+        List<Announcement> announcements = new ArrayList<>(
+            announcementRepository.findTop10ByTargetScopeOrderByPublishedAtDesc("STATEWIDE")
+        );
         if (student.getCollege() != null) {
-            announcements.addAll(announcementRepository.findByCollegeIdOrderByPublishedAtDesc(student.getCollege().getId()));
+            announcements.addAll(
+                announcementRepository.findTop10ByCollegeIdOrderByPublishedAtDesc(student.getCollege().getId())
+            );
         }
         data.put("recentAnnouncements", announcements);
 
@@ -70,15 +78,16 @@ public class DashboardService {
     /**
      * Multi-tenant HOD Dashboard: Department attendance distribution, detention risks, pending approvals.
      */
+    @Transactional(readOnly = true)
     public Map<String, Object> getHodDashboard() {
         Long collegeId = TenantContext.getRequiredCollegeId();
         Long branchId = TenantContext.getRequiredBranchId();
 
         Map<String, Object> data = new HashMap<>();
         List<Student> students = studentRepository.findByCollegeIdAndBranchId(collegeId, branchId);
-        List<Attendance> attendances = attendanceRepository.findByCollegeIdAndBranchId(collegeId, branchId);
         List<Attendance> detentionRisks = attendanceRepository.findByCollegeIdAndBranchIdAndDetentionRiskTrue(collegeId, branchId);
         List<StudentApproval> pendingApprovals = studentApprovalRepository.findByCollegeIdAndBranchIdAndStatus(collegeId, branchId, UserStatus.PENDING);
+        Double avgRaw = attendanceRepository.findAverageExamEligibilityByDepartment(collegeId, branchId);
 
         data.put("totalStudentsCount", students.size());
         data.put("detentionRiskCount", detentionRisks.size());
@@ -86,24 +95,21 @@ public class DashboardService {
         data.put("students", students);
         data.put("detentionRisks", detentionRisks);
         data.put("pendingApprovals", pendingApprovals);
-
-        // Calculate department average attendance
-        double avg = attendances.stream()
-            .mapToDouble(a -> a.getExamEligibilityPercentage() != null ? a.getExamEligibilityPercentage().doubleValue() : 0.0)
-            .average().orElse(0.0);
-        data.put("departmentAverageAttendance", BigDecimal.valueOf(avg).setScale(2, java.math.RoundingMode.HALF_UP));
+        data.put("departmentAverageAttendance",
+            BigDecimal.valueOf(avgRaw != null ? avgRaw : 0.0).setScale(2, RoundingMode.HALF_UP));
 
         return data;
     }
 
     /**
-     * Admin Overview Dashboard: Total colleges, branches, pending HOD approvals, system stats.
+     * Admin Overview Dashboard: uses SQL COUNT(*) instead of loading all attendance rows into memory.
      */
+    @Transactional(readOnly = true)
     public Map<String, Object> getAdminDashboard() {
         Map<String, Object> data = new HashMap<>();
         data.put("pendingHodApprovals", hodApprovalRepository.findByStatus(UserStatus.PENDING));
         data.put("totalStudents", studentRepository.count());
-        data.put("totalDetentionRisks", attendanceRepository.findByDetentionRiskTrue().size());
+        data.put("totalDetentionRisks", attendanceRepository.countByDetentionRiskTrue());
         return data;
     }
 }

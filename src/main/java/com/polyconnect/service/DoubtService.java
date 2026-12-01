@@ -7,6 +7,7 @@ import com.polyconnect.exception.ResourceNotFoundException;
 import com.polyconnect.integration.ai.AiDoubtSolverClient;
 import com.polyconnect.repository.DoubtRepository;
 import com.polyconnect.repository.ReputationRepository;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.security.access.AccessDeniedException;
@@ -30,8 +31,16 @@ public class DoubtService {
         this.reputationRepository = reputationRepository;
     }
 
+    @Transactional(readOnly = true)
     public List<Doubt> getStudentDoubts(Long studentId) {
-        return doubtRepository.findByStudentIdOrderByCreatedAtDesc(studentId);
+        return getStudentDoubts(studentId, 0, 50);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Doubt> getStudentDoubts(Long studentId, int page, int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(Math.max(1, size), 100);
+        return doubtRepository.findByStudentIdOrderByCreatedAtDesc(studentId, PageRequest.of(safePage, safeSize));
     }
 
     @Transactional

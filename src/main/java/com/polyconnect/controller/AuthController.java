@@ -73,7 +73,7 @@ public class AuthController {
     @GetMapping("/me")
     public ResponseEntity<Map<String, Object>> getCurrentUser() {
         UserPrincipal principal = TenantContext.getCurrentUser();
-        User user = userRepository.findById(principal.getId()).orElseThrow();
+        User user = userRepository.findByIdWithOrg(principal.getId()).orElseThrow();
 
         Map<String, Object> response = new HashMap<>();
         response.put("success", true);

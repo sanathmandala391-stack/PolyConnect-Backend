@@ -32,8 +32,12 @@ public class CommunityController {
     }
 
     @GetMapping("/{communityId}/posts")
-    public ResponseEntity<List<CommunityPost>> getPosts(@PathVariable Long communityId) {
-        return ResponseEntity.ok(communityService.getPostsByCommunity(communityId));
+    public ResponseEntity<List<CommunityPost>> getPosts(
+        @PathVariable Long communityId,
+        @RequestParam(defaultValue = "0") int page,
+        @RequestParam(defaultValue = "50") int size
+    ) {
+        return ResponseEntity.ok(communityService.getPostsByCommunity(communityId, page, size));
     }
 
     @PostMapping("/{communityId}/posts")
@@ -50,8 +54,12 @@ public class CommunityController {
     }
 
     @GetMapping("/posts/{postId}/comments")
-    public ResponseEntity<List<CommunityComment>> getComments(@PathVariable Long postId) {
-        return ResponseEntity.ok(communityService.getCommentsForPost(postId));
+    public ResponseEntity<List<CommunityComment>> getComments(
+        @PathVariable Long postId,
+        @RequestParam(defaultValue = "0") int page,
+        @RequestParam(defaultValue = "100") int size
+    ) {
+        return ResponseEntity.ok(communityService.getCommentsForPost(postId, page, size));
     }
 
     @PostMapping("/posts/{postId}/comments")

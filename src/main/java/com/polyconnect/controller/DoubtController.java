@@ -29,9 +29,12 @@ public class DoubtController {
     }
 
     @GetMapping("/my")
-    public ResponseEntity<List<Doubt>> getMyDoubts() {
+    public ResponseEntity<List<Doubt>> getMyDoubts(
+        @RequestParam(defaultValue = "0") int page,
+        @RequestParam(defaultValue = "50") int size
+    ) {
         Long studentId = TenantContext.getCurrentUser().getId();
-        return ResponseEntity.ok(doubtService.getStudentDoubts(studentId));
+        return ResponseEntity.ok(doubtService.getStudentDoubts(studentId, page, size));
     }
 
     @DeleteMapping("/{id}")

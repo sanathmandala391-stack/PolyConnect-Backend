@@ -22,7 +22,7 @@ public class EmailService {
     private static final Logger log = LoggerFactory.getLogger(EmailService.class);
 
     private final JavaMailSender mailSender;
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final RestTemplate restTemplate;
 
     @Value("${spring.mail.username:${polyconnect.mail.from:sanathmandala391@gmail.com}}")
     private String fromEmail;
@@ -33,8 +33,12 @@ public class EmailService {
     @Value("${polyconnect.mail.resend-api-key:${RESEND_API_KEY:}}")
     private String resendApiKey;
 
-    public EmailService(@Autowired(required = false) JavaMailSender mailSender) {
+    public EmailService(
+            @Autowired(required = false) JavaMailSender mailSender,
+            RestTemplate restTemplate
+    ) {
         this.mailSender = mailSender;
+        this.restTemplate = restTemplate;
     }
 
     public boolean sendEmail(String to, String subject, String content) {

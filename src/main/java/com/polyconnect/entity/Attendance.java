@@ -7,6 +7,7 @@ import java.time.LocalDateTime;
 @Entity
 @Table(name = "attendance")
 public class Attendance {
+    private static final com.fasterxml.jackson.databind.ObjectMapper SHARED_MAPPER = new com.fasterxml.jackson.databind.ObjectMapper();
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -114,7 +115,7 @@ public class Attendance {
     public Integer getExamsPresentDays() {
         if (examsPresentDays == null && rawSummaryJson != null) {
             try {
-                com.fasterxml.jackson.databind.JsonNode n = new com.fasterxml.jackson.databind.ObjectMapper().readTree(rawSummaryJson);
+                com.fasterxml.jackson.databind.JsonNode n = SHARED_MAPPER.readTree(rawSummaryJson);
                 if (n.hasNonNull("ExamsNDP")) {
                     return n.get("ExamsNDP").asInt();
                 }

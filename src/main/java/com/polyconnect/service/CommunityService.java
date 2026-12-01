@@ -6,6 +6,7 @@ import com.polyconnect.repository.CommunityCommentRepository;
 import com.polyconnect.repository.CommunityPostRepository;
 import com.polyconnect.repository.CommunityRepository;
 import com.polyconnect.repository.ReputationRepository;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -31,6 +32,7 @@ public class CommunityService {
         this.reputationRepository = reputationRepository;
     }
 
+    @Transactional(readOnly = true)
     public List<Community> getCommunitiesForUser(User user) {
         // Returns statewide + user's college community
         List<Community> communities = communityRepository.findByCommunityType("STATEWIDE");
@@ -41,8 +43,18 @@ public class CommunityService {
         return communities;
     }
 
+    @Transactional(readOnly = true)
     public List<CommunityPost> getPostsByCommunity(Long communityId) {
-        return postRepository.findByCommunityIdOrderByPinnedDescCreatedAtDesc(communityId);
+        return getPostsByCommunity(communityId, 0, 50);
+    }
+
+    @Transactional(readOnly = true)
+    public List<CommunityPost> getPostsByCommunity(Long communityId, int page, int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(Math.max(1, size), 100);
+        return postRepository.findByCommunityIdOrderByPinnedDescCreatedAtDesc(
+            communityId, PageRequest.of(safePage, safeSize)
+        );
     }
 
     @Transactional
@@ -85,8 +97,16 @@ public class CommunityService {
         return commentRepository.save(comment);
     }
 
+    @Transactional(readOnly = true)
     public List<CommunityComment> getCommentsForPost(Long postId) {
-        return commentRepository.findByPost_IdOrderByCreatedAtAsc(postId);
+        return getCommentsForPost(postId, 0, 100);
+    }
+
+    @Transactional(readOnly = true)
+    public List<CommunityComment> getCommentsForPost(Long postId, int page, int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.min(Math.max(1, size), 100);
+        return commentRepository.findByPost_IdOrderByCreatedAtAsc(postId, PageRequest.of(safePage, safeSize));
     }
 
     @Transactional

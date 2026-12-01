@@ -51,6 +51,8 @@ package com.polyconnect.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.polyconnect.config.CacheConfig;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
@@ -71,6 +73,7 @@ public class HallticketService {
         this.objectMapper = objectMapper;
     }
 
+    @Cacheable(cacheNames = CacheConfig.SBTET_DISCOVERY_CACHE, key = "'hallticket_months_' + #studentTypeId")
     public JsonNode getExamMonths(int studentTypeId) {
         String rawResponse = restTemplate.getForObject(EXAM_MONTHS_URL, String.class, studentTypeId);
         return unwrapDoubleEncodedJson(rawResponse);

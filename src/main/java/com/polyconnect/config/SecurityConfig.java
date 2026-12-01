@@ -83,6 +83,7 @@ public class SecurityConfig implements WebMvcConfigurer {
 
 
                 .requestMatchers("/actuator/health").permitAll()
+                .requestMatchers("/actuator/**").hasRole("ADMIN")
                 // Admin endpoints
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
                 // HOD endpoints

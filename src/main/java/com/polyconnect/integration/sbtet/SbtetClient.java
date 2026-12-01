@@ -3,11 +3,10 @@ package com.polyconnect.integration.sbtet;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.polyconnect.exception.SbtetServiceException;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -24,13 +23,17 @@ public class SbtetClient {
 
 
 
-    public SbtetClient(@Value("${polyconnect.sbtet.base-url:https://www.sbtet.telangana.gov.in/api/api}") String baseUrl) {
-        this.restClient = RestClient.builder()
+    public SbtetClient(
+        @Qualifier("pooledRestClientBuilder") RestClient.Builder restClientBuilder,
+        ObjectMapper objectMapper,
+        @Value("${polyconnect.sbtet.base-url:https://www.sbtet.telangana.gov.in/api/api}") String baseUrl
+    ) {
+        this.restClient = restClientBuilder
             .baseUrl(baseUrl)
             .defaultHeader("User-Agent", "PolyConnect-Backend/1.0")
             .defaultHeader("Accept", "application/json")
             .build();
-        this.objectMapper = new ObjectMapper();
+        this.objectMapper = objectMapper;
     }
 
     /**
@@ -83,17 +86,7 @@ public class SbtetClient {
                 throw new SbtetServiceException("Empty response from SBTET semester results service.");
             }
 
-//            JsonNode rootNode = parseDoubleEncodedJson(rawResponse);
-//            return processSemesterResultsJson(rootNode);
-            System.out.println("========== SBTET SEMESTER RAW RESPONSE ==========");
-            System.out.println(rawResponse);
-            System.out.println("=================================================");
-
             JsonNode rootNode = parseDoubleEncodedJson(rawResponse);
-
-            System.out.println("========== SBTET PARSED RESPONSE ===============");
-            System.out.println(rootNode.toPrettyString());
-            System.out.println("=================================================");
 
             return processSemesterResultsJson(rootNode);
         } catch (SbtetServiceException ex) {
@@ -482,7 +475,7 @@ private Map<String, Object> processMidResultsJson(JsonNode rootNode) {
         } catch (SbtetServiceException ex) {
             throw ex;
         } catch (Exception ex) {
-            ex.printStackTrace();
+            
             throw new SbtetServiceException("SBTET service error: " + ex.getMessage());
         }
     }
@@ -601,7 +594,7 @@ private Map<String, Object> processMidResultsJson(JsonNode rootNode) {
         } catch (SbtetServiceException ex) {
             throw ex;
         } catch (Exception ex) {
-            ex.printStackTrace();
+            
             throw new SbtetServiceException("SBTET exam month/year service is temporarily unavailable: " + ex.getMessage());
         }
     }
@@ -694,27 +687,32 @@ private Map<String, Object> processMidResultsJson(JsonNode rootNode) {
 // ADD THESE THREE METHODS INTO YOUR EXISTING SbtetClient CLASS
 // (same class that already has getExamMonthYear, getChallanNumbers, etc.)
 // ============================================================
-public JsonNode getAllCourses() {
-    try {
-        RestTemplate restTemplate = new RestTemplate();
-        String url = "https://www.sbtet.telangana.gov.in/api/api/AdminService/GetAllCourses";
-        String rawResponse = restTemplate.getForObject(url, String.class);
-        if (rawResponse == null || rawResponse.isBlank()) {
-            throw new SbtetServiceException("Empty response from SBTET course service.");
+    public JsonNode getAllCourses() {
+        try {
+            String rawResponse = restClient.get()
+                    .uri("/AdminService/GetAllCourses")
+                    .retrieve()
+                    .body(String.class);
+            if (rawResponse == null || rawResponse.isBlank()) {
+                throw new SbtetServiceException("Empty response from SBTET course service.");
+            }
+            return parseDoubleEncodedJson(rawResponse);
+        } catch (SbtetServiceException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new SbtetServiceException("SBTET course service is temporarily unavailable.");
         }
-        return parseDoubleEncodedJson(rawResponse);
-    } catch (SbtetServiceException ex) {
-        throw ex;
-    } catch (Exception ex) {
-        throw new SbtetServiceException("SBTET course service is temporarily unavailable.");
     }
-}
 
     public JsonNode getCollegeWiseCourses(String branchCode) {
         try {
-            RestTemplate restTemplate = new RestTemplate();
-            String url = "https://www.sbtet.telangana.gov.in/api/api/AdminService/GetCollegeWiseCourses?BranchCode=" + branchCode.trim();
-            String rawResponse = restTemplate.getForObject(url, String.class);
+            String rawResponse = restClient.get()
+                    .uri(uriBuilder -> uriBuilder
+                            .path("/AdminService/GetCollegeWiseCourses")
+                            .queryParam("BranchCode", branchCode.trim())
+                            .build())
+                    .retrieve()
+                    .body(String.class);
             if (rawResponse == null || rawResponse.isBlank()) {
                 throw new SbtetServiceException("Empty response from SBTET college-wise course service.");
             }
@@ -728,9 +726,10 @@ public JsonNode getAllCourses() {
 
     public String getCurrentAcademicYear() {
         try {
-            RestTemplate restTemplate = new RestTemplate();
-            String url = "https://www.sbtet.telangana.gov.in/api/api/AdminService/GetCurrentAcademicYear";
-            String rawResponse = restTemplate.getForObject(url, String.class);
+            String rawResponse = restClient.get()
+                    .uri("/AdminService/GetCurrentAcademicYear")
+                    .retrieve()
+                    .body(String.class);
             if (rawResponse != null && !rawResponse.isBlank()) {
                 JsonNode rootNode = parseDoubleEncodedJson(rawResponse);
                 JsonNode tableNode = rootNode.path("Table");
