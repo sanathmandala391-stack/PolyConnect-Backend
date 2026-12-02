@@ -99,13 +99,17 @@
 
 package com.polyconnect.controller;
 
+import com.polyconnect.dto.CertificateDtos.CertificateApplicationRequest;
+import com.polyconnect.dto.CertificateDtos.CertificateApplicationResponse;
 import com.polyconnect.entity.Attendance;
 import com.polyconnect.entity.AttendanceHistory;
 import com.polyconnect.entity.Student;
 import com.polyconnect.repository.StudentRepository;
 import com.polyconnect.security.TenantContext;
 import com.polyconnect.service.AttendanceService;
+import com.polyconnect.service.CertificateApplicationService;
 import com.polyconnect.service.DashboardService;
+import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
@@ -121,15 +125,18 @@ public class StudentController {
     private final DashboardService dashboardService;
     private final AttendanceService attendanceService;
     private final StudentRepository studentRepository;
+    private final CertificateApplicationService certificateApplicationService;
 
     public StudentController(
             DashboardService dashboardService,
             AttendanceService attendanceService,
-            StudentRepository studentRepository
+            StudentRepository studentRepository,
+            CertificateApplicationService certificateApplicationService
     ) {
         this.dashboardService = dashboardService;
         this.attendanceService = attendanceService;
         this.studentRepository = studentRepository;
+        this.certificateApplicationService = certificateApplicationService;
     }
 
     @GetMapping("/dashboard")
@@ -155,5 +162,17 @@ public class StudentController {
     public ResponseEntity<Attendance> getLiveAttendance() {
         String pin = TenantContext.getCurrentUser().getUsername();
         return ResponseEntity.ok(attendanceService.getLiveAttendanceReport(pin));
+    }
+
+    @GetMapping("/certificates")
+    public ResponseEntity<List<CertificateApplicationResponse>> getMyCertificateApplications() {
+        return ResponseEntity.ok(certificateApplicationService.getMyApplications());
+    }
+
+    @PostMapping("/certificates")
+    public ResponseEntity<CertificateApplicationResponse> submitCertificateApplication(
+            @Valid @RequestBody CertificateApplicationRequest request
+    ) {
+        return ResponseEntity.ok(certificateApplicationService.submitApplication(request));
     }
 }

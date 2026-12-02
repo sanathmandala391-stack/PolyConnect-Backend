@@ -3,6 +3,7 @@ package com.polyconnect.service;
 import com.polyconnect.entity.*;
 import com.polyconnect.repository.*;
 import com.polyconnect.security.TenantContext;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -24,6 +25,7 @@ public class DashboardService {
     private final StudentBadgeRepository studentBadgeRepository;
     private final StudentApprovalRepository studentApprovalRepository;
     private final HodApprovalRepository hodApprovalRepository;
+    private final CertificateApplicationRepository certificateApplicationRepository;
 
     public DashboardService(
         StudentRepository studentRepository,
@@ -35,6 +37,31 @@ public class DashboardService {
         StudentApprovalRepository studentApprovalRepository,
         HodApprovalRepository hodApprovalRepository
     ) {
+        this(
+            studentRepository,
+            attendanceRepository,
+            notificationRepository,
+            announcementRepository,
+            reputationRepository,
+            studentBadgeRepository,
+            studentApprovalRepository,
+            hodApprovalRepository,
+            null
+        );
+    }
+
+    @Autowired
+    public DashboardService(
+        StudentRepository studentRepository,
+        AttendanceRepository attendanceRepository,
+        NotificationRepository notificationRepository,
+        AnnouncementRepository announcementRepository,
+        ReputationRepository reputationRepository,
+        StudentBadgeRepository studentBadgeRepository,
+        StudentApprovalRepository studentApprovalRepository,
+        HodApprovalRepository hodApprovalRepository,
+        CertificateApplicationRepository certificateApplicationRepository
+    ) {
         this.studentRepository = studentRepository;
         this.attendanceRepository = attendanceRepository;
         this.notificationRepository = notificationRepository;
@@ -43,6 +70,7 @@ public class DashboardService {
         this.studentBadgeRepository = studentBadgeRepository;
         this.studentApprovalRepository = studentApprovalRepository;
         this.hodApprovalRepository = hodApprovalRepository;
+        this.certificateApplicationRepository = certificateApplicationRepository;
     }
 
     /**
@@ -92,6 +120,14 @@ public class DashboardService {
         data.put("totalStudentsCount", students.size());
         data.put("detentionRiskCount", detentionRisks.size());
         data.put("pendingApprovalsCount", pendingApprovals.size());
+        long pendingCertificates = certificateApplicationRepository != null
+            ? certificateApplicationRepository.countByCollegeIdAndBranchIdAndStatusIn(
+                collegeId,
+                branchId,
+                List.of(CertificateStatus.SUBMITTED, CertificateStatus.UNDER_REVIEW, CertificateStatus.APPROVED)
+            )
+            : 0L;
+        data.put("pendingCertificatesCount", pendingCertificates);
         data.put("students", students);
         data.put("detentionRisks", detentionRisks);
         data.put("pendingApprovals", pendingApprovals);

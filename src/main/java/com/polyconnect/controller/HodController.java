@@ -1,13 +1,18 @@
 package com.polyconnect.controller;
 
+import com.polyconnect.dto.CertificateDtos.CertificateApplicationResponse;
+import com.polyconnect.dto.CertificateDtos.HodCertificateActionRequest;
 import com.polyconnect.entity.Attendance;
+import com.polyconnect.entity.CertificateStatus;
 import com.polyconnect.entity.Student;
 import com.polyconnect.entity.StudentApproval;
 import com.polyconnect.repository.StudentRepository;
 import com.polyconnect.security.TenantContext;
 import com.polyconnect.service.AttendanceService;
+import com.polyconnect.service.CertificateApplicationService;
 import com.polyconnect.service.DashboardService;
 import com.polyconnect.service.StudentApprovalService;
+import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
@@ -24,17 +29,20 @@ public class HodController {
     private final StudentApprovalService studentApprovalService;
     private final AttendanceService attendanceService;
     private final StudentRepository studentRepository;
+    private final CertificateApplicationService certificateApplicationService;
 
     public HodController(
         DashboardService dashboardService,
         StudentApprovalService studentApprovalService,
         AttendanceService attendanceService,
-        StudentRepository studentRepository
+        StudentRepository studentRepository,
+        CertificateApplicationService certificateApplicationService
     ) {
         this.dashboardService = dashboardService;
         this.studentApprovalService = studentApprovalService;
         this.attendanceService = attendanceService;
         this.studentRepository = studentRepository;
+        this.certificateApplicationService = certificateApplicationService;
     }
 
     @GetMapping("/dashboard")
@@ -71,5 +79,20 @@ public class HodController {
         Long collegeId = TenantContext.getRequiredCollegeId();
         Long branchId = TenantContext.getRequiredBranchId();
         return ResponseEntity.ok(studentRepository.findByCollegeIdAndBranchId(collegeId, branchId));
+    }
+
+    @GetMapping("/certificates")
+    public ResponseEntity<List<CertificateApplicationResponse>> getDepartmentCertificates(
+        @RequestParam(required = false) CertificateStatus status
+    ) {
+        return ResponseEntity.ok(certificateApplicationService.getDepartmentApplications(status));
+    }
+
+    @PostMapping("/certificates/{id}/status")
+    public ResponseEntity<CertificateApplicationResponse> updateCertificateStatus(
+        @PathVariable Long id,
+        @Valid @RequestBody HodCertificateActionRequest request
+    ) {
+        return ResponseEntity.ok(certificateApplicationService.updateApplicationStatus(id, request));
     }
 }

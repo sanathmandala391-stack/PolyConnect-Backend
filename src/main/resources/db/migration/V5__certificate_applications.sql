@@ -1,0 +1,38 @@
+-- V5__certificate_applications.sql
+-- Certificate & Bonafide Application workflow with HOD routing, status tracking, and email notifications
+
+CREATE TABLE IF NOT EXISTS certificate_applications (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    application_number VARCHAR(40) NOT NULL UNIQUE,
+    student_id BIGINT NOT NULL,
+    college_id BIGINT NOT NULL,
+    branch_id BIGINT NOT NULL,
+    assigned_hod_id BIGINT NULL,
+    certificate_type VARCHAR(60) NOT NULL,
+    purpose VARCHAR(500) NOT NULL,
+    academic_year VARCHAR(30) NULL,
+    semester VARCHAR(20) NULL,
+    additional_remarks TEXT NULL,
+    status VARCHAR(40) NOT NULL DEFAULT 'SUBMITTED',
+    submitted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    forwarded_to_hod_at TIMESTAMP NULL,
+    hod_notified_email VARCHAR(150) NULL,
+    assigned_hod_name VARCHAR(200) NULL,
+    reviewed_at TIMESTAMP NULL,
+    approved_at TIMESTAMP NULL,
+    ready_at TIMESTAMP NULL,
+    collected_at TIMESTAMP NULL,
+    rejected_at TIMESTAMP NULL,
+    hod_remarks VARCHAR(500) NULL,
+    collection_location VARCHAR(255) NULL,
+    decided_by_user_id BIGINT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_cert_student FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+    CONSTRAINT fk_cert_college FOREIGN KEY (college_id) REFERENCES colleges(id) ON DELETE CASCADE,
+    CONSTRAINT fk_cert_branch FOREIGN KEY (branch_id) REFERENCES branches(id) ON DELETE CASCADE,
+    CONSTRAINT fk_cert_assigned_hod FOREIGN KEY (assigned_hod_id) REFERENCES users(id) ON DELETE SET NULL,
+    CONSTRAINT fk_cert_decided_by FOREIGN KEY (decided_by_user_id) REFERENCES users(id) ON DELETE SET NULL,
+    INDEX idx_cert_student_created (student_id, created_at DESC),
+    INDEX idx_cert_dept_status_created (college_id, branch_id, status, created_at DESC)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
