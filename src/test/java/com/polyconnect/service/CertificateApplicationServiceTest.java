@@ -80,6 +80,7 @@ class CertificateApplicationServiceTest {
 
         when(studentRepo.findById(101L)).thenReturn(Optional.of(student));
         when(userRepo.findByCollegeIdAndBranchIdAndRole(10L, 20L, Role.HOD)).thenReturn(List.of(hod));
+        when(emailService.isEmailConfigured()).thenReturn(true);
         when(certRepo.save(any(CertificateApplication.class))).thenAnswer(inv -> {
             CertificateApplication c = inv.getArgument(0);
             c.setId(9001L);

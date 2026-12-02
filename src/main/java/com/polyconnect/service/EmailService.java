@@ -24,8 +24,14 @@ public class EmailService {
     private final JavaMailSender mailSender;
     private final RestTemplate restTemplate;
 
-    @Value("${spring.mail.username:${polyconnect.mail.from:sanathmandala391@gmail.com}}")
-    private String fromEmail;
+    @Value("${spring.mail.username:}")
+    private String mailUsername;
+
+    @Value("${spring.mail.password:}")
+    private String mailPassword;
+
+    @Value("${polyconnect.mail.from:sanathmandala391@gmail.com}")
+    private String defaultFromEmail;
 
     @Value("${polyconnect.mail.brevo-api-key:${BREVO_API_KEY:}}")
     private String brevoApiKey;
@@ -41,6 +47,25 @@ public class EmailService {
         this.restTemplate = restTemplate;
     }
 
+    public boolean isEmailConfigured() {
+        boolean hasBrevo = brevoApiKey != null && !brevoApiKey.isBlank();
+        boolean hasResend = resendApiKey != null && !resendApiKey.isBlank();
+        boolean hasSmtp = mailSender != null
+                && mailUsername != null && !mailUsername.isBlank()
+                && mailPassword != null && !mailPassword.isBlank();
+        return hasBrevo || hasResend || hasSmtp;
+    }
+
+    private String resolveFromEmail() {
+        if (mailUsername != null && !mailUsername.isBlank() && mailUsername.contains("@")) {
+            return mailUsername.trim();
+        }
+        if (defaultFromEmail != null && !defaultFromEmail.isBlank()) {
+            return defaultFromEmail.trim();
+        }
+        return "sanathmandala391@gmail.com";
+    }
+
     public boolean sendEmail(String to, String subject, String content) {
         if (to == null || to.trim().isEmpty() || !to.contains("@")) {
             log.warn("Invalid email address: {}", to);
@@ -48,6 +73,7 @@ public class EmailService {
         }
 
         String recipient = to.trim();
+        String senderEmail = resolveFromEmail();
 
         // 1. Try Brevo HTTP API (Port 443 - Never blocked on Render)
         if (brevoApiKey != null && !brevoApiKey.isBlank()) {
@@ -57,7 +83,7 @@ public class EmailService {
                 headers.set("api-key", brevoApiKey.trim());
 
                 Map<String, Object> payload = new HashMap<>();
-                payload.put("sender", Map.of("email", fromEmail, "name", "PolyConnect SBTET"));
+                payload.put("sender", Map.of("email", senderEmail, "name", "PolyConnect SBTET"));
                 payload.put("to", List.of(Map.of("email", recipient)));
                 payload.put("subject", subject);
                 payload.put("textContent", content);
@@ -67,7 +93,7 @@ public class EmailService {
                 log.info("Successfully sent email to {} via Brevo API", recipient);
                 return true;
             } catch (Exception e) {
-                log.warn("Brevo API send failed: {}. Falling back to standard mail sender...", e.getMessage());
+                log.warn("Brevo API send failed for {}: {}. Falling back...", recipient, e.getMessage());
             }
         }
 
@@ -89,19 +115,19 @@ public class EmailService {
                 log.info("Successfully sent email to {} via Resend API", recipient);
                 return true;
             } catch (Exception e) {
-                log.warn("Resend API send failed: {}. Falling back to standard mail sender...", e.getMessage());
+                log.warn("Resend API send failed for {}: {}. Falling back...", recipient, e.getMessage());
             }
         }
 
         // 3. Fallback to JavaMailSender (SMTP with SSL Port 465)
-        if (mailSender == null) {
-            log.warn("JavaMailSender is not configured and no Email API key provided. Cannot send email to {}", recipient);
+        if (mailSender == null || mailUsername == null || mailUsername.isBlank() || mailPassword == null || mailPassword.isBlank()) {
+            log.warn("Email NOT sent to {}: configure BREVO_API_KEY, RESEND_API_KEY, or MAIL_USERNAME + MAIL_PASSWORD in backend .env / environment variables.", recipient);
             return false;
         }
 
         try {
             SimpleMailMessage message = new SimpleMailMessage();
-            message.setFrom(fromEmail);
+            message.setFrom(senderEmail);
             message.setTo(recipient);
             message.setSubject(subject);
             message.setText(content);

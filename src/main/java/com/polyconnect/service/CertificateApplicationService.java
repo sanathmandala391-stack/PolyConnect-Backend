@@ -120,7 +120,9 @@ public class CertificateApplicationService {
         if (primaryHod != null) {
             app.setAssignedHod(primaryHod);
             app.setAssignedHodName(primaryHod.getFullName());
-            app.setHodNotifiedEmail(primaryHod.getEmail());
+            if (emailService.isEmailConfigured() && primaryHod.getEmail() != null && !primaryHod.getEmail().isBlank()) {
+                app.setHodNotifiedEmail(primaryHod.getEmail());
+            }
         }
 
         CertificateApplication saved = certificateRepo.save(app);
