@@ -1,7 +1,7 @@
 # Shared Configuration (TiDB Cloud + Render + Localhost)
 spring:
   config:
-    import: optional:file:.env[.properties],optional:file:../.env[.properties]
+    import: optional:file:.env[.properties],optional:file:../.env[.properties],optional:file:backend/.env[.properties],optional:file:poly2Backend/backend/.env[.properties]
   application:
     name: POLYCONNECT
   datasource:
