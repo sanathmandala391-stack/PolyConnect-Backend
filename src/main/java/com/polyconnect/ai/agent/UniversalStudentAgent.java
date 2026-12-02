@@ -13,11 +13,13 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
 import java.util.*;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Component
 public class UniversalStudentAgent {
 
     private static final Logger log = LoggerFactory.getLogger(UniversalStudentAgent.class);
+    private static final List<Map<String, Object>> TOOL_DECLARATIONS = buildToolDeclarations();
 
     private final AttendanceTools attendanceTools;
     private final ResultTools resultTools;
@@ -33,6 +35,7 @@ public class UniversalStudentAgent {
     private final String apiKey;
     private final String defaultModel;
     private final ObjectMapper objectMapper;
+    private final AtomicReference<String> workingModelCache = new AtomicReference<>();
 
     public record AgentResponse(String replyText, List<String> toolsInvoked) {}
 
@@ -49,7 +52,7 @@ public class UniversalStudentAgent {
             @Qualifier("aiRestClientBuilder") RestClient.Builder aiRestClientBuilder,
             ObjectMapper objectMapper,
             @Value("${polyconnect.gemini.api-key:}") String apiKey,
-            @Value("${polyconnect.gemini.model:gemini-3.6-flash}") String defaultModel
+            @Value("${polyconnect.gemini.model:gemini-2.5-flash-lite}") String defaultModel
     ) {
         this.attendanceTools = attendanceTools;
         this.resultTools = resultTools;
@@ -63,7 +66,7 @@ public class UniversalStudentAgent {
 
         String envKey = System.getenv("GEMINI_API_KEY");
         this.apiKey = (apiKey != null && !apiKey.isBlank()) ? apiKey.trim() : (envKey != null ? envKey.trim() : "");
-        this.defaultModel = (defaultModel != null && !defaultModel.isBlank()) ? defaultModel.trim() : "gemini-3.6-flash";
+        this.defaultModel = (defaultModel != null && !defaultModel.isBlank()) ? defaultModel.trim() : "gemini-2.5-flash-lite";
 
         this.restClient = aiRestClientBuilder
                 .baseUrl("https://generativelanguage.googleapis.com/v1beta")
@@ -77,20 +80,34 @@ public class UniversalStudentAgent {
     }
 
     /**
-     * Executes the user query through the Universal Agent with tool calling, RAG document understanding, and conversation memory.
+     * Executes the user query through the Universal Agent:
+     * 1) Pre-fetches matching personal/SBTET tool context locally (~50-200ms) so Gemini answers in ONE fast round-trip instead of two.
+     * 2) Remembers the verified fast Gemini model to eliminate repeated 404 fallbacks.
      */
     public AgentResponse execute(String userMessage, String attachmentText, List<Map<String, String>> conversationHistory) {
         List<String> toolsInvoked = new ArrayList<>();
         String effectiveKey = (this.apiKey != null && !this.apiKey.isBlank()) ? this.apiKey : System.getenv("GEMINI_API_KEY");
 
-        // Format query with attached study document text if provided (RAG for document uploads)
-        String effectiveUserMessage = userMessage;
+        // Pre-fetch verified portal data for clear intents so Gemini answers in 1 round-trip instead of 2
+        Map<String, Object> prefetchedContext = prefetchIntentContext(userMessage, toolsInvoked);
+
+        StringBuilder effectiveMsgBuilder = new StringBuilder(userMessage != null ? userMessage : "");
         if (attachmentText != null && !attachmentText.isBlank()) {
             String cleanText = attachmentText.length() > 5000 ? attachmentText.substring(0, 5000) + "\n...[truncated]" : attachmentText;
-            effectiveUserMessage = userMessage + "\n\n--- [ATTACHED STUDY MATERIAL / DOCUMENT CONTENT] ---\n" + cleanText + "\n-------------------------------------------------";
+            effectiveMsgBuilder.append("\n\n--- [ATTACHED STUDY MATERIAL / DOCUMENT CONTENT] ---\n")
+                    .append(cleanText)
+                    .append("\n-------------------------------------------------");
+        }
+        if (!prefetchedContext.isEmpty()) {
+            try {
+                effectiveMsgBuilder.append("\n\n--- [LIVE VERIFIED POLYCONNECT PORTAL DATA FOR THIS STUDENT] ---\n")
+                        .append(objectMapper.writeValueAsString(prefetchedContext))
+                        .append("\n----------------------------------------------------------------");
+            } catch (Exception ignored) {}
         }
 
-        // Rule-based fallback if no Gemini key or offline
+        String effectiveUserMessage = effectiveMsgBuilder.toString();
+
         if (effectiveKey == null || effectiveKey.isBlank()) {
             return executeOfflineFallback(effectiveUserMessage, toolsInvoked);
         }
@@ -98,7 +115,6 @@ public class UniversalStudentAgent {
         try {
             List<Map<String, Object>> contents = new ArrayList<>();
 
-            // 1. Add conversation history
             if (conversationHistory != null) {
                 for (Map<String, String> prev : conversationHistory) {
                     String role = "user".equalsIgnoreCase(prev.get("role")) ? "user" : "model";
@@ -109,29 +125,28 @@ public class UniversalStudentAgent {
                 }
             }
 
-            // 2. Add current user query (with document context)
             contents.add(Map.of(
                 "role", "user",
                 "parts", List.of(Map.of("text", effectiveUserMessage))
             ));
 
-            // 3. Build tool declarations
-            List<Map<String, Object>> toolDeclarations = buildToolDeclarations();
+            Map<String, Object> generationConfig = Map.of(
+                "temperature", 0.25,
+                "maxOutputTokens", 900
+            );
+
             Map<String, Object> requestBody = new HashMap<>();
             requestBody.put("systemInstruction", Map.of(
                 "parts", List.of(Map.of("text", AgentSystemPrompt.SYSTEM_PROMPT))
             ));
             requestBody.put("contents", contents);
-            requestBody.put("tools", List.of(Map.of("functionDeclarations", toolDeclarations)));
+            requestBody.put("generationConfig", generationConfig);
+            // Attach tool declarations only if pre-fetch didn't already satisfy the query or for actions
+            if (prefetchedContext.isEmpty()) {
+                requestBody.put("tools", List.of(Map.of("functionDeclarations", TOOL_DECLARATIONS)));
+            }
 
-            String[] candidateModels = new String[]{
-                this.defaultModel,
-                "gemini-2.5-flash-lite",
-                "gemini-flash-latest",
-                "gemini-1.5-flash",
-                "gemini-2.0-flash",
-                "gemini-3.6-flash"
-            };
+            List<String> candidateModels = buildOrderedCandidateModels();
 
             for (String model : candidateModels) {
                 try {
@@ -144,31 +159,30 @@ public class UniversalStudentAgent {
                             .body(String.class);
 
                     if (responseBody == null) continue;
+                    workingModelCache.compareAndSet(null, model);
 
                     JsonNode root = objectMapper.readTree(responseBody);
-                    JsonNode candidate = root.path("candidates").get(0);
-                    JsonNode content = candidate.path("content");
-                    JsonNode parts = content.path("parts");
+                    JsonNode candidates = root.path("candidates");
+                    if (!candidates.isArray() || candidates.isEmpty()) continue;
 
-                    // Check if Gemini invoked a function call
+                    JsonNode parts = candidates.get(0).path("content").path("parts");
+                    if (!parts.isArray() || parts.isEmpty()) continue;
+
                     boolean hadFunctionCall = false;
                     for (JsonNode part : parts) {
                         if (part.has("functionCall")) {
                             hadFunctionCall = true;
                             String fnName = part.path("functionCall").path("name").asText();
                             JsonNode fnArgs = part.path("functionCall").path("args");
-                            toolsInvoked.add(fnName);
+                            if (!toolsInvoked.contains(fnName)) toolsInvoked.add(fnName);
 
-                            // Execute Java tool
                             Map<String, Object> toolResult = dispatchTool(fnName, fnArgs);
 
-                            // Add model's tool call to conversation turn
                             contents.add(Map.of(
                                 "role", "model",
                                 "parts", List.of(Map.of("functionCall", part.path("functionCall")))
                             ));
 
-                            // Add function response back to conversation turn
                             contents.add(Map.of(
                                 "role", "function",
                                 "parts", List.of(Map.of(
@@ -182,12 +196,12 @@ public class UniversalStudentAgent {
                     }
 
                     if (hadFunctionCall) {
-                        // Query Gemini for the final natural language answer grounded in the tool output
                         Map<String, Object> finalRequestBody = new HashMap<>();
                         finalRequestBody.put("systemInstruction", Map.of(
                             "parts", List.of(Map.of("text", AgentSystemPrompt.SYSTEM_PROMPT))
                         ));
                         finalRequestBody.put("contents", contents);
+                        finalRequestBody.put("generationConfig", generationConfig);
 
                         String finalResponse = restClient.post()
                                 .uri("/models/" + model + ":generateContent")
@@ -203,11 +217,15 @@ public class UniversalStudentAgent {
                             return new AgentResponse(finalText, toolsInvoked);
                         }
                     } else {
-                        // Direct conversational / academic answer
                         String text = parts.get(0).path("text").asText();
-                        return new AgentResponse(text, toolsInvoked);
+                        if (text != null && !text.isBlank()) {
+                            return new AgentResponse(text, toolsInvoked);
+                        }
                     }
                 } catch (Exception ex) {
+                    if (model.equals(workingModelCache.get())) {
+                        workingModelCache.compareAndSet(model, null);
+                    }
                     log.warn("Gemini model {} encountered issue: {}", model, ex.getMessage());
                 }
             }
@@ -218,9 +236,88 @@ public class UniversalStudentAgent {
         return executeOfflineFallback(userMessage, toolsInvoked);
     }
 
+    private List<String> buildOrderedCandidateModels() {
+        LinkedHashSet<String> set = new LinkedHashSet<>();
+        String cached = workingModelCache.get();
+        if (cached != null && !cached.isBlank()) set.add(cached);
+        set.add(this.defaultModel);
+        set.add("gemini-2.5-flash-lite");
+        set.add("gemini-2.5-flash");
+        set.add("gemini-flash-latest");
+        set.add("gemini-2.0-flash");
+        return new ArrayList<>(set);
+    }
+
     /**
-     * Dispatches the function call to the corresponding verified Spring Boot tool.
+     * Pre-executes read-only portal tools locally before calling Gemini so common student queries
+     * resolve in a single Gemini call instead of two sequential LLM round-trips.
      */
+    private Map<String, Object> prefetchIntentContext(String userMessage, List<String> toolsInvoked) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        if (userMessage == null || userMessage.isBlank()) return data;
+        String lower = userMessage.toLowerCase();
+
+        try {
+            if (lower.contains("attendance") || lower.contains("present") || lower.contains("absent")
+                    || lower.contains("detention") || lower.contains("75%") || lower.contains("classes")) {
+                toolsInvoked.add("getMyAttendance");
+                data.put("attendance", attendanceTools.getMyAttendance());
+                if (lower.contains("reach") || lower.contains("miss") || lower.contains("75")
+                        || lower.contains("how many class") || lower.contains("target")) {
+                    toolsInvoked.add("calculateAttendanceTarget");
+                    data.put("attendanceTarget75", attendanceTools.calculateAttendanceTarget(75));
+                }
+                if (lower.contains("history") || lower.contains("trend") || lower.contains("month")) {
+                    toolsInvoked.add("getAttendanceHistory");
+                    data.put("attendanceHistory", attendanceTools.getAttendanceHistory());
+                }
+            }
+
+            if (lower.contains("condonation") || lower.contains("regulation") || lower.contains("backlog")
+                    || lower.contains("promotion") || lower.contains("revaluation") || lower.contains("rule")
+                    || lower.contains("c24") || lower.contains("c21") || lower.contains("passing mark")) {
+                toolsInvoked.add("searchSbtetRegulations");
+                data.put("sbtetRegulations", ragService.searchRegulations(userMessage));
+            }
+
+            if (lower.contains("result") || lower.contains("cgpa") || lower.contains("sgpa")
+                    || lower.contains("marks") || lower.contains("grade") || lower.contains("backlog")) {
+                toolsInvoked.add("getMyConsolidatedResults");
+                data.put("results", resultTools.getMyConsolidatedResults());
+            }
+
+            if (lower.contains("hall ticket") || lower.contains("hallticket") || lower.contains("exam center")) {
+                toolsInvoked.add("getMyHallTicket");
+                data.put("hallTicket", hallTicketTools.getMyHallTicket());
+            }
+
+            if (lower.contains("fee") || lower.contains("challan") || lower.contains("payment") || lower.contains("receipt")) {
+                toolsInvoked.add("getMyFeeStatus");
+                data.put("feeStatus", feeTools.getMyFeeStatus());
+            }
+
+            if (lower.contains("circular") || lower.contains("notification") || lower.contains("notice")) {
+                if (lower.contains("circular") || lower.contains("sbtet")) {
+                    toolsInvoked.add("searchSbtetCirculars");
+                    data.put("sbtetCirculars", notificationTools.searchSbtetCirculars(""));
+                }
+                if (lower.contains("notification") || lower.contains("alert")) {
+                    toolsInvoked.add("getMyNotifications");
+                    data.put("myNotifications", notificationTools.getMyNotifications());
+                }
+            }
+
+            if (lower.contains("profile") || lower.contains("my details") || lower.contains("who am i")
+                    || lower.contains("my pin") || lower.contains("my college") || lower.contains("my branch")) {
+                toolsInvoked.add("getMyProfile");
+                data.put("profile", profileTools.getMyProfile());
+            }
+        } catch (Exception ex) {
+            log.warn("Intent pre-fetch warning: {}", ex.getMessage());
+        }
+        return data;
+    }
+
     private Map<String, Object> dispatchTool(String name, JsonNode args) {
         try {
             return switch (name) {
@@ -235,22 +332,27 @@ public class UniversalStudentAgent {
                     String sem = args.has("semester") ? args.path("semester").asText("") : "";
                     yield resultTools.getMySemesterResults(sem);
                 }
-                case "getMyFeeStatus" -> feeTools.getMyFeeStatus();
                 case "getMyHallTicket" -> hallTicketTools.getMyHallTicket();
+                case "getMyFeeStatus" -> feeTools.getMyFeeStatus();
                 case "getMyNotifications" -> notificationTools.getMyNotifications();
                 case "searchSbtetCirculars" -> {
                     String q = args.has("query") ? args.path("query").asText("") : "";
                     yield notificationTools.searchSbtetCirculars(q);
                 }
                 case "getMyProfile" -> profileTools.getMyProfile();
+                case "getDiplomaCurriculumGuidance" -> {
+                    String sub = args.has("subjectCode") ? args.path("subjectCode").asText("") : "";
+                    String top = args.has("topic") ? args.path("topic").asText("") : "";
+                    yield academicTools.getDiplomaCurriculumGuidance(sub, top);
+                }
                 case "createStudentComplaint" -> {
-                    String subj = args.path("subject").asText("Student Complaint");
-                    String desc = args.path("description").asText("");
-                    yield actionTools.createStudentComplaint(subj, desc);
+                    String sub = args.has("subject") ? args.path("subject").asText("Academic Complaint") : "Academic Complaint";
+                    String desc = args.has("description") ? args.path("description").asText("") : "";
+                    yield actionTools.createStudentComplaint(sub, desc);
                 }
                 case "requestHodMeeting" -> {
-                    String r = args.path("reason").asText("Academic guidance");
-                    yield actionTools.requestHodMeeting(r);
+                    String reason = args.has("reason") ? args.path("reason").asText("Academic Guidance") : "Academic Guidance";
+                    yield actionTools.requestHodMeeting(reason);
                 }
                 case "searchSbtetRegulations" -> {
                     String q = args.has("query") ? args.path("query").asText("") : "";
@@ -259,120 +361,142 @@ public class UniversalStudentAgent {
                 default -> Map.of("error", "Unknown tool: " + name);
             };
         } catch (Exception ex) {
-            return Map.of("error", "Tool execution error: " + ex.getMessage());
+            return Map.of("error", "Failed to execute tool " + name + ": " + ex.getMessage());
         }
     }
 
-    /**
-     * Declares official function signatures for the Universal Agent.
-     */
-    private List<Map<String, Object>> buildToolDeclarations() {
-        return List.of(
-            Map.of(
-                "name", "getMyAttendance",
-                "description", "Retrieves the authenticated student's official attendance records including working days conducted, present days, absent days, current standing percentage, and detention risk.",
-                "parameters", Map.of("type", "OBJECT", "properties", Map.of())
-            ),
-            Map.of(
-                "name", "getAttendanceHistory",
-                "description", "Retrieves attendance progression history snapshots over time.",
-                "parameters", Map.of("type", "OBJECT", "properties", Map.of())
-            ),
-            Map.of(
-                "name", "calculateAttendanceTarget",
-                "description", "Calculates how many consecutive classes must be attended to reach a target percentage (e.g. 75%), or how many classes can be safely missed if currently above.",
-                "parameters", Map.of(
-                    "type", "OBJECT",
-                    "properties", Map.of(
-                        "targetPercentage", Map.of("type", "INTEGER", "description", "The target attendance percentage, default 75")
-                    )
-                )
-            ),
-            Map.of(
-                "name", "getMyConsolidatedResults",
-                "description", "Retrieves the student's complete consolidated diploma examination marks, CGPA, passed subjects, and active backlogs.",
-                "parameters", Map.of("type", "OBJECT", "properties", Map.of())
-            ),
-            Map.of(
-                "name", "getMySemesterResults",
-                "description", "Retrieves semester-wise examination results for a specified semester.",
-                "parameters", Map.of(
-                    "type", "OBJECT",
-                    "properties", Map.of(
-                        "semester", Map.of("type", "STRING", "description", "Semester code, e.g. '1SEM', '5SEM'")
-                    )
-                )
-            ),
-            Map.of(
-                "name", "getMyFeeStatus",
-                "description", "Retrieves examination fee payment status, challan numbers, and fee receipts.",
-                "parameters", Map.of("type", "OBJECT", "properties", Map.of())
-            ),
-            Map.of(
-                "name", "getMyHallTicket",
-                "description", "Retrieves examination schedule, exam center, and hall ticket availability guidance.",
-                "parameters", Map.of("type", "OBJECT", "properties", Map.of())
-            ),
-            Map.of(
-                "name", "getMyNotifications",
-                "description", "Retrieves the student's personalized college and department notifications.",
-                "parameters", Map.of("type", "OBJECT", "properties", Map.of())
-            ),
-            Map.of(
-                "name", "searchSbtetCirculars",
-                "description", "Searches official State Board of Technical Education and Training (SBTET) circulars and notifications.",
-                "parameters", Map.of(
-                    "type", "OBJECT",
-                    "properties", Map.of(
-                        "query", Map.of("type", "STRING", "description", "Keywords like 'exam', 'timetable', 'fee', 'results'")
-                    )
-                )
-            ),
-            Map.of(
-                "name", "getMyProfile",
-                "description", "Retrieves the student's full verified profile details (PIN, college, branch, scheme, semester, CGPA).",
-                "parameters", Map.of("type", "OBJECT", "properties", Map.of())
-            ),
-            Map.of(
-                "name", "createStudentComplaint",
-                "description", "Files an official student grievance or complaint with the department.",
-                "parameters", Map.of(
-                    "type", "OBJECT",
-                    "required", List.of("subject", "description"),
-                    "properties", Map.of(
-                        "subject", Map.of("type", "STRING", "description", "Brief subject of the complaint"),
-                        "description", Map.of("type", "STRING", "description", "Detailed description of the issue")
-                    )
-                )
-            ),
-            Map.of(
-                "name", "requestHodMeeting",
-                "description", "Requests a formal appointment or meeting with the Department Head (HOD).",
-                "parameters", Map.of(
-                    "type", "OBJECT",
-                    "properties", Map.of(
-                        "reason", Map.of("type", "STRING", "description", "Reason for meeting request")
-                    )
-                )
-            ),
-            Map.of(
-                "name", "searchSbtetRegulations",
-                "description", "Retrieves official Telangana State Board of Technical Education and Training (SBTET) Academic Regulations (C21/C24), condonation bylaws, credit promotion rules, revaluation deadlines, and grading standards.",
-                "parameters", Map.of(
-                    "type", "OBJECT",
-                    "properties", Map.of(
-                        "query", Map.of("type", "STRING", "description", "Keywords like 'condonation', 'promotion', 'detention', 'backlogs', 'pass marks', 'revaluation'")
-                    )
+    private static List<Map<String, Object>> buildToolDeclarations() {
+        List<Map<String, Object>> declarations = new ArrayList<>();
+
+        declarations.add(Map.of(
+            "name", "getMyAttendance",
+            "description", "Retrieves the authenticated student's live official attendance percentages (Standing % and Exam Eligibility %), working days, present days, absent days, and detention risk.",
+            "parameters", Map.of("type", "OBJECT", "properties", Map.of())
+        ));
+
+        declarations.add(Map.of(
+            "name", "getAttendanceHistory",
+            "description", "Retrieves historical daily/monthly attendance snapshots to inspect attendance trend over time.",
+            "parameters", Map.of("type", "OBJECT", "properties", Map.of())
+        ));
+
+        declarations.add(Map.of(
+            "name", "calculateAttendanceTarget",
+            "description", "Calculates exact number of classes to attend consecutively to reach a target percentage (default 75%), or how many classes can be safely missed.",
+            "parameters", Map.of(
+                "type", "OBJECT",
+                "properties", Map.of(
+                    "targetPercentage", Map.of("type", "INTEGER", "description", "Target attendance percentage, e.g. 75 or 65")
                 )
             )
-        );
+        ));
+
+        declarations.add(Map.of(
+            "name", "getMyConsolidatedResults",
+            "description", "Retrieves student's cumulative CGPA, backlogs count, semester breakdown, and failed/latest semester subjects.",
+            "parameters", Map.of("type", "OBJECT", "properties", Map.of())
+        ));
+
+        declarations.add(Map.of(
+            "name", "getMySemesterResults",
+            "description", "Retrieves student's examination marks and grades for a specific semester.",
+            "parameters", Map.of(
+                "type", "OBJECT",
+                "properties", Map.of(
+                    "semester", Map.of("type", "STRING", "description", "Semester code e.g. 1SEM, 3SEM, 5SEM")
+                )
+            )
+        ));
+
+        declarations.add(Map.of(
+            "name", "getMyHallTicket",
+            "description", "Checks active exam schedules and hall ticket availability for the student.",
+            "parameters", Map.of("type", "OBJECT", "properties", Map.of())
+        ));
+
+        declarations.add(Map.of(
+            "name", "getMyFeeStatus",
+            "description", "Retrieves student's examination fee sessions and challan status.",
+            "parameters", Map.of("type", "OBJECT", "properties", Map.of())
+        ));
+
+        declarations.add(Map.of(
+            "name", "getMyNotifications",
+            "description", "Retrieves student's unread alerts and recent portal notifications.",
+            "parameters", Map.of("type", "OBJECT", "properties", Map.of())
+        ));
+
+        declarations.add(Map.of(
+            "name", "searchSbtetCirculars",
+            "description", "Searches latest official SBTET Telangana circulars, exam time tables, and notices.",
+            "parameters", Map.of(
+                "type", "OBJECT",
+                "properties", Map.of(
+                    "query", Map.of("type", "STRING", "description", "Search keyword e.g. exam fee, timetable, results")
+                )
+            )
+        ));
+
+        declarations.add(Map.of(
+            "name", "getMyProfile",
+            "description", "Retrieves the authenticated student's verified college, branch, scheme, PIN, semester, and academic summary.",
+            "parameters", Map.of("type", "OBJECT", "properties", Map.of())
+        ));
+
+        declarations.add(Map.of(
+            "name", "getDiplomaCurriculumGuidance",
+            "description", "Retrieves SBTET C21/C24 curriculum standards and board exam writing guidance.",
+            "parameters", Map.of(
+                "type", "OBJECT",
+                "properties", Map.of(
+                    "subjectCode", Map.of("type", "STRING", "description", "Subject code or name"),
+                    "topic", Map.of("type", "STRING", "description", "Academic topic")
+                )
+            )
+        ));
+
+        declarations.add(Map.of(
+            "name", "createStudentComplaint",
+            "description", "Submits an official academic complaint or grievance to the student's Department HOD. Only call when student explicitly asks to submit a complaint.",
+            "parameters", Map.of(
+                "type", "OBJECT",
+                "properties", Map.of(
+                    "subject", Map.of("type", "STRING", "description", "Complaint subject"),
+                    "description", Map.of("type", "STRING", "description", "Complaint details")
+                ),
+                "required", List.of("subject", "description")
+            )
+        ));
+
+        declarations.add(Map.of(
+            "name", "requestHodMeeting",
+            "description", "Files an appointment request with the student's Department HOD.",
+            "parameters", Map.of(
+                "type", "OBJECT",
+                "properties", Map.of(
+                    "reason", Map.of("type", "STRING", "description", "Reason for meeting with HOD")
+                ),
+                "required", List.of("reason")
+            )
+        ));
+
+        declarations.add(Map.of(
+            "name", "searchSbtetRegulations",
+            "description", "RAG Knowledge Search: Searches official Telangana SBTET C21/C24 Academic Regulations for rules on attendance condonation, detention, promotion backlogs, passing marks, revaluation, industrial training, or TG-ECET.",
+            "parameters", Map.of(
+                "type", "OBJECT",
+                "properties", Map.of(
+                    "query", Map.of("type", "STRING", "description", "Search topic e.g. condonation, backlog promotion, passing marks, revaluation")
+                ),
+                "required", List.of("query")
+            )
+        ));
+
+        return Collections.unmodifiableList(declarations);
     }
 
-    /**
-     * High-reliability fallback that directly queries database services when API is unreachable.
-     */
-    private AgentResponse executeOfflineFallback(String query, List<String> toolsInvoked) {
-        String lower = query.toLowerCase();
+    private AgentResponse executeOfflineFallback(String userMessage, List<String> toolsInvoked) {
+        String lower = userMessage != null ? userMessage.toLowerCase() : "";
 
         if (lower.contains("attendance") || lower.contains("present") || lower.contains("absent") || lower.contains("detention") || lower.contains("percentage")) {
             toolsInvoked.add("getMyAttendance");
@@ -392,11 +516,9 @@ public class UniversalStudentAgent {
             sb.append("### Official SBTET Attendance Status\n\n");
             sb.append(String.format("- **Current Standing Attendance:** `%.2f%%` (%d present / %d conducted days)\n", standing, present, working));
             sb.append(String.format("- **Exam Eligibility:** `%.2f%%` (Threshold: 75.00%%)\n", examPer));
-            if (detention) {
-                sb.append("- **Status:** âš ï¸ **Below 75% Cutoff (Detention Risk)**\n\n");
-            } else {
-                sb.append("- **Status:** âœ… **Good Standing (Above 75% Cutoff)**\n\n");
-            }
+            sb.append(detention
+                    ? "- **Status:** Below 75% Cutoff (Detention Risk)\n\n"
+                    : "- **Status:** Good Standing (Above 75% Cutoff)\n\n");
             sb.append("You can ask: *'How many classes must I attend to reach 75%?'* for a detailed target calculation.");
             return new AgentResponse(sb.toString(), toolsInvoked);
         }
@@ -409,7 +531,7 @@ public class UniversalStudentAgent {
 
             return new AgentResponse(String.format(
                 "### Official Academic Results\n\n- **Student PIN:** `%s`\n- **Cumulative CGPA:** `%.2f`\n- **Active Backlogs:** `%d`\n- **Status:** %s\n\nFor subject-wise breakdown, open the Results Statement module.",
-                res.get("studentPin"), cgpa, backlogs, (backlogs == 0 ? "âœ… All Subjects Cleared" : "âš ï¸ Has Active Backlogs")
+                res.get("studentPin"), cgpa, backlogs, (backlogs == 0 ? "All Subjects Cleared" : "Has Active Backlogs")
             ), toolsInvoked);
         }
 
@@ -426,7 +548,7 @@ public class UniversalStudentAgent {
             toolsInvoked.add("searchSbtetCirculars");
             Map<String, Object> circ = notificationTools.searchSbtetCirculars("");
             return new AgentResponse("### SBTET Official Circulars\n\n" +
-                "Active circulars and exam schedules are regularly updated from the SBTET Telangana master portal. Visit the Circulars tab to download official PDFs.", toolsInvoked);
+                "Active circulars (" + circ.get("resultsCount") + " matched) are synced from the SBTET Telangana master portal. Visit the Circulars tab to download official PDFs.", toolsInvoked);
         }
 
         if (lower.contains("profile") || lower.contains("who am i") || lower.contains("my details") || lower.contains("college")) {

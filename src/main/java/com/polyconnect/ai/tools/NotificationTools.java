@@ -31,18 +31,14 @@ public class NotificationTools {
         this.studentRepository = studentRepository;
     }
 
-    /**
-     * Retrieves the student's personal notifications and unread alert count.
-     */
     public Map<String, Object> getMyNotifications() {
         Student student = StudentContext.getAuthenticatedStudent(studentRepository);
-        List<Notification> notifs = notificationService.getUserNotifications(student.getId());
+        List<Notification> notifs = notificationService.getUserNotifications(student.getId(), 0, 5);
         long unread = notificationService.getUnreadCount(student.getId());
 
         Map<String, Object> res = new HashMap<>();
         res.put("unreadCount", unread);
-        res.put("totalNotifications", notifs.size());
-        res.put("recentNotifications", notifs.stream().limit(5).map(n -> Map.of(
+        res.put("recentNotifications", notifs.stream().map(n -> Map.of(
             "title", n.getTitle() != null ? n.getTitle() : "",
             "message", n.getMessage() != null ? n.getMessage() : "",
             "type", n.getType() != null ? n.getType() : "GENERAL",
@@ -54,7 +50,7 @@ public class NotificationTools {
     }
 
     /**
-     * Searches official State Board of Technical Education and Training (SBTET) circulars.
+     * Searches official SBTET circulars using both Title/Subject and NotificationDate/CircularNo field schemas.
      */
     public Map<String, Object> searchSbtetCirculars(String query) {
         JsonNode circulars = circularService.getActiveCirculars();
@@ -63,27 +59,37 @@ public class NotificationTools {
         if (circulars != null && circulars.isArray()) {
             String q = (query != null) ? query.toLowerCase().trim() : "";
             for (JsonNode c : circulars) {
-                String subject = c.path("Subject").asText("");
-                String circularNo = c.path("CircularNo").asText("");
-                String date = c.path("CircularDate").asText("");
-                String fileUrl = c.path("FileName").asText("");
+                String title = firstNonBlank(c, "Title", "Subject", "title", "subject");
+                String circularType = firstNonBlank(c, "CircularType", "CircularNo", "circularType");
+                String date = firstNonBlank(c, "NotificationDate", "CircularDate", "date");
+                String fileUrl = firstNonBlank(c, "Url", "FileName", "link");
 
-                if (q.isBlank() || subject.toLowerCase().contains(q) || circularNo.toLowerCase().contains(q)) {
+                if (q.isBlank() || title.toLowerCase().contains(q) || circularType.toLowerCase().contains(q)) {
                     matches.add(Map.of(
-                        "subject", subject,
-                        "circularNo", circularNo,
+                        "title", title,
+                        "type", circularType,
                         "date", date,
                         "fileUrl", fileUrl
                     ));
-                    if (matches.size() >= 5) break;
+                    if (matches.size() >= 6) break;
                 }
             }
         }
 
         Map<String, Object> res = new HashMap<>();
-        res.put("query", query != null ? query : "All recent");
+        res.put("query", query != null && !query.isBlank() ? query : "Latest");
         res.put("resultsCount", matches.size());
         res.put("circulars", matches);
         return res;
+    }
+
+    private String firstNonBlank(JsonNode node, String... keys) {
+        for (String key : keys) {
+            if (node.hasNonNull(key)) {
+                String val = node.get(key).asText("");
+                if (!val.isBlank()) return val;
+            }
+        }
+        return "";
     }
 }

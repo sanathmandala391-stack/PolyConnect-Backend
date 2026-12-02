@@ -1,9 +1,17 @@
 package com.polyconnect;
 
+import com.polyconnect.ai.dto.ConversationDto;
+import com.polyconnect.ai.repository.AiConversationRepository;
+import com.polyconnect.ai.repository.AiMessageRepository;
+import com.polyconnect.ai.repository.AiUsageDailyRepository;
+import com.polyconnect.ai.security.StudentContext;
+import com.polyconnect.ai.service.ChatMemoryService;
 import com.polyconnect.config.CacheConfig;
 import com.polyconnect.entity.*;
 import com.polyconnect.repository.*;
 import com.polyconnect.security.CustomUserDetailsService;
+import com.polyconnect.security.TenantContext;
+import com.polyconnect.security.UserPrincipal;
 import com.polyconnect.service.CollegeService;
 import com.polyconnect.service.DashboardService;
 import com.polyconnect.service.SeniorConnectService;
@@ -11,9 +19,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.cache.CacheManager;
 import org.springframework.data.domain.Pageable;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -180,5 +191,47 @@ class BackendPerformanceOptimizationTest {
 
         assertEquals(42, att.getExamsPresentDays());
         assertTrue(att.getDetentionRisk());
+    }
+
+    @Test
+    void aiMemoryUsesSingleQueryForConversationsAndRequestScopedStudentAvoidsRedundantLookups() {
+        AiConversationRepository convRepo = mock(AiConversationRepository.class);
+        AiMessageRepository msgRepo = mock(AiMessageRepository.class);
+        AiUsageDailyRepository usageRepo = mock(AiUsageDailyRepository.class);
+
+        when(convRepo.findConversationSummariesByStudentId(eq(7L), any(Pageable.class)))
+            .thenReturn(List.of(new ConversationDto(1L, "Attendance Query", LocalDateTime.now(), LocalDateTime.now(), 4)));
+
+        ChatMemoryService memoryService = new ChatMemoryService(convRepo, msgRepo, usageRepo);
+        List<ConversationDto> summaries = memoryService.getStudentConversations(7L);
+
+        assertEquals(1, summaries.size());
+        assertEquals(4, summaries.get(0).getMessageCount());
+        verify(convRepo, times(1)).findConversationSummariesByStudentId(eq(7L), any(Pageable.class));
+        verify(convRepo, never()).findByStudentIdOrderByUpdatedAtDesc(anyLong());
+
+        // Verify ThreadLocal request-scoped Student avoids repeat DB queries across tools
+        StudentRepository studentRepo = mock(StudentRepository.class);
+        Student s = new Student();
+        s.setId(7L);
+        s.setPin("24047-CS-023");
+        s.setRole(Role.STUDENT);
+        s.setStatus(UserStatus.APPROVED);
+
+        UserPrincipal principal = UserPrincipal.create(s);
+        SecurityContextHolder.getContext().setAuthentication(
+            new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities())
+        );
+
+        try {
+            when(studentRepo.findById(7L)).thenReturn(Optional.of(s));
+            assertSame(s, StudentContext.getAuthenticatedStudent(studentRepo));
+            assertSame(s, StudentContext.getAuthenticatedStudent(studentRepo));
+            assertSame(s, StudentContext.getAuthenticatedStudent(studentRepo));
+            verify(studentRepo, times(1)).findById(7L);
+        } finally {
+            StudentContext.clearScopedStudent();
+            SecurityContextHolder.clearContext();
+        }
     }
 }

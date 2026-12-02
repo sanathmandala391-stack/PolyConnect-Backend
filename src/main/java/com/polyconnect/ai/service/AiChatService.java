@@ -3,11 +3,12 @@ package com.polyconnect.ai.service;
 import com.polyconnect.ai.agent.UniversalStudentAgent;
 import com.polyconnect.ai.dto.AiChatRequest;
 import com.polyconnect.ai.dto.AiChatResponse;
-import com.polyconnect.ai.entity.AiConversation;
 import com.polyconnect.ai.rag.RagService;
 import com.polyconnect.ai.security.StudentContext;
 import com.polyconnect.entity.Student;
 import com.polyconnect.repository.StudentRepository;
+import org.springframework.security.core.context.SecurityContext;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -37,39 +38,42 @@ public class AiChatService {
     }
 
     /**
-     * Executes synchronous chat query with conversation memory and tool execution.
+     * Executes synchronous chat query with 1-shot transaction prep and request-scoped Student reuse.
      */
     public AiChatResponse processChat(AiChatRequest request) {
-        Student student = StudentContext.getAuthenticatedStudent(studentRepository);
-        memoryService.checkAndIncrementDailyUsage(student);
+        try {
+            Student student = StudentContext.getAuthenticatedStudent(studentRepository);
+            ChatMemoryService.PreparedChatTurn turn = memoryService.prepareChatTurn(
+                request.getConversationId(), student, request.getMessage()
+            );
 
-        AiConversation conv = memoryService.getOrCreateConversation(request.getConversationId(), student, request.getMessage());
-        memoryService.saveMessage(conv, "user", request.getMessage());
+            String attachmentText = null;
+            if (request.getBase64Attachment() != null && !request.getBase64Attachment().isBlank()) {
+                attachmentText = ragService.extractDocumentText(request.getBase64Attachment());
+            }
 
-        List<Map<String, String>> contextHistory = memoryService.getRecentContextMessages(conv.getId());
+            UniversalStudentAgent.AgentResponse agentRes = universalAgent.execute(
+                request.getMessage(), attachmentText, turn.contextHistory()
+            );
+            memoryService.saveAssistantReply(turn.conversation().getId(), agentRes.replyText());
 
-        String attachmentText = null;
-        if (request.getBase64Attachment() != null && !request.getBase64Attachment().isBlank()) {
-            attachmentText = ragService.extractDocumentText(request.getBase64Attachment());
+            return new AiChatResponse(turn.conversation().getId(), agentRes.replyText(), agentRes.toolsInvoked());
+        } finally {
+            StudentContext.clearScopedStudent();
         }
-
-        UniversalStudentAgent.AgentResponse agentRes = universalAgent.execute(request.getMessage(), attachmentText, contextHistory);
-        memoryService.saveMessage(conv, "assistant", agentRes.replyText());
-
-        return new AiChatResponse(conv.getId(), agentRes.replyText(), agentRes.toolsInvoked());
     }
 
     /**
-     * Executes progressive response streaming via Server-Sent Events (SSE).
+     * Executes progressive response streaming via Server-Sent Events (SSE) with SecurityContext + StudentContext propagation.
      */
     public void streamChat(AiChatRequest request, SseEmitter emitter) {
         Student student = StudentContext.getAuthenticatedStudent(studentRepository);
-        memoryService.checkAndIncrementDailyUsage(student);
-
-        AiConversation conv = memoryService.getOrCreateConversation(request.getConversationId(), student, request.getMessage());
-        memoryService.saveMessage(conv, "user", request.getMessage());
-
-        List<Map<String, String>> contextHistory = memoryService.getRecentContextMessages(conv.getId());
+        ChatMemoryService.PreparedChatTurn turn = memoryService.prepareChatTurn(
+            request.getConversationId(), student, request.getMessage()
+        );
+        Long conversationId = turn.conversation().getId();
+        List<Map<String, String>> contextHistory = turn.contextHistory();
+        SecurityContext parentSecurity = SecurityContextHolder.getContext();
 
         String attachmentText = null;
         if (request.getBase64Attachment() != null && !request.getBase64Attachment().isBlank()) {
@@ -78,43 +82,44 @@ public class AiChatService {
         final String finalAttachmentText = attachmentText;
 
         CompletableFuture.runAsync(() -> {
+            SecurityContextHolder.setContext(parentSecurity);
+            StudentContext.setScopedStudent(student);
             try {
-                // Send initial metadata event with conversationId
                 emitter.send(SseEmitter.event()
                         .name("meta")
-                        .data(Map.of("conversationId", conv.getId())));
+                        .data(Map.of("conversationId", conversationId)));
 
-                UniversalStudentAgent.AgentResponse agentRes = universalAgent.execute(request.getMessage(), finalAttachmentText, contextHistory);
+                UniversalStudentAgent.AgentResponse agentRes = universalAgent.execute(
+                    request.getMessage(), finalAttachmentText, contextHistory
+                );
                 String fullText = agentRes.replyText();
 
-                // Stream the response smoothly in small tokens / chunks
-                int chunkSize = 20;
+                // Stream progressively immediately with zero artificial sleep delay
+                int chunkSize = 80;
                 for (int i = 0; i < fullText.length(); i += chunkSize) {
                     int end = Math.min(i + chunkSize, fullText.length());
-                    String token = fullText.substring(i, end);
                     emitter.send(SseEmitter.event()
                             .name("token")
-                            .data(token));
-                    try {
-                        Thread.sleep(15); // Smooth natural typing pace
-                    } catch (InterruptedException ignore) {}
+                            .data(fullText.substring(i, end)));
                 }
 
-                // Send completion event
+                memoryService.saveAssistantReply(conversationId, fullText);
+
                 emitter.send(SseEmitter.event()
                         .name("done")
                         .data(Map.of(
-                            "conversationId", conv.getId(),
+                            "conversationId", conversationId,
                             "toolsInvoked", agentRes.toolsInvoked()
                         )));
-
-                memoryService.saveMessage(conv, "assistant", fullText);
                 emitter.complete();
             } catch (Exception ex) {
                 try {
-                    emitter.send(SseEmitter.event().name("error").data(ex.getMessage()));
+                    emitter.send(SseEmitter.event().name("error").data(ex.getMessage() != null ? ex.getMessage() : "Error"));
                 } catch (IOException ignore) {}
                 emitter.completeWithError(ex);
+            } finally {
+                StudentContext.clearScopedStudent();
+                SecurityContextHolder.clearContext();
             }
         });
     }

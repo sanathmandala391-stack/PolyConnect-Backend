@@ -10,20 +10,37 @@ import org.springframework.security.access.AccessDeniedException;
 
 public final class StudentContext {
 
+    private static final ThreadLocal<Student> REQUEST_SCOPED_STUDENT = new ThreadLocal<>();
+
     private StudentContext() {}
+
+    public static void setScopedStudent(Student student) {
+        REQUEST_SCOPED_STUDENT.set(student);
+    }
+
+    public static void clearScopedStudent() {
+        REQUEST_SCOPED_STUDENT.remove();
+    }
 
     /**
      * Resolves the authenticated student strictly from the verified JWT SecurityContext.
-     * Prevents IDOR and cross-student data leakage.
-     * Rejects GUESTS, LECTURERS, HODs, and ADMINs.
+     * Reuses request-scoped ThreadLocal student when already authenticated within the same AI request.
      */
     public static Student getAuthenticatedStudent(StudentRepository studentRepository) {
         UserPrincipal principal = TenantContext.getCurrentUser();
         if (principal == null || principal.getRole() != Role.STUDENT) {
             throw new AccessDeniedException("Access to PolyConnect AI Student Assistant is restricted strictly to verified Polytechnic students.");
         }
-        return studentRepository.findById(principal.getId())
+
+        Student cached = REQUEST_SCOPED_STUDENT.get();
+        if (cached != null && cached.getId() != null && cached.getId().equals(principal.getId())) {
+            return cached;
+        }
+
+        Student loaded = studentRepository.findById(principal.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("Student record not found for authenticated ID: " + principal.getId()));
+        REQUEST_SCOPED_STUDENT.set(loaded);
+        return loaded;
     }
 
     public static String getAuthenticatedPin() {

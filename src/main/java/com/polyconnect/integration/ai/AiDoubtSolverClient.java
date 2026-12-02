@@ -12,8 +12,10 @@ import org.springframework.web.client.RestClient;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Component
 public class AiDoubtSolverClient {
@@ -24,16 +26,17 @@ public class AiDoubtSolverClient {
     private final String apiKey;
     private final String modelName;
     private final ObjectMapper objectMapper;
+    private final AtomicReference<String> workingModelCache = new AtomicReference<>();
 
     public AiDoubtSolverClient(
             @Qualifier("aiRestClientBuilder") RestClient.Builder aiRestClientBuilder,
             ObjectMapper objectMapper,
             @Value("${polyconnect.gemini.api-key:}") String apiKey,
-            @Value("${polyconnect.gemini.model:gemini-3.6-flash}") String modelName
+            @Value("${polyconnect.gemini.model:gemini-2.5-flash-lite}") String modelName
     ) {
         String envKey = System.getenv("GEMINI_API_KEY");
         this.apiKey = (apiKey != null && !apiKey.isBlank()) ? apiKey.trim() : (envKey != null ? envKey.trim() : "");
-        this.modelName = (modelName != null && !modelName.isBlank()) ? modelName.trim() : "gemini-3.6-flash";
+        this.modelName = (modelName != null && !modelName.isBlank()) ? modelName.trim() : "gemini-2.5-flash-lite";
         this.restClient = aiRestClientBuilder
                 .baseUrl("https://generativelanguage.googleapis.com/v1beta")
                 .defaultHeader("User-Agent", "PolyConnect-SBTET-AI")
@@ -100,21 +103,19 @@ public class AiDoubtSolverClient {
 
             Map<String, Object> requestBody = new HashMap<>();
             requestBody.put("contents", List.of(contents));
+            requestBody.put("generationConfig", Map.of("temperature", 0.25, "maxOutputTokens", 1200));
 
-            String[] candidateModels = new String[]{this.modelName, "gemini-3.6-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"};
+            LinkedHashSet<String> candidateModels = new LinkedHashSet<>();
+            String cachedModel = workingModelCache.get();
+            if (cachedModel != null && !cachedModel.isBlank()) candidateModels.add(cachedModel);
+            candidateModels.add(this.modelName);
+            candidateModels.add("gemini-2.5-flash-lite");
+            candidateModels.add("gemini-2.5-flash");
+            candidateModels.add("gemini-flash-latest");
+            candidateModels.add("gemini-2.0-flash");
 
             for (String model : candidateModels) {
                 try {
-//                    String responseBody = restClient.post()
-//                            .uri(uriBuilder -> uriBuilder
-//                                    .path("/models/" + model + ":generateContent")
-//                                    .queryParam("key", effectiveKey)
-//                                    .build())
-//                            .contentType(MediaType.APPLICATION_JSON)
-//                            .body(requestBody)
-//                            .retrieve()
-//                            .body(String.class);
-
                     String responseBody = restClient.post()
                             .uri("/models/" + model + ":generateContent")
                             .header("x-goog-api-key", effectiveKey)
@@ -124,6 +125,7 @@ public class AiDoubtSolverClient {
                             .body(String.class);
 
                     if (responseBody != null) {
+                        workingModelCache.compareAndSet(null, model);
                         JsonNode root = objectMapper.readTree(responseBody);
                         JsonNode candidate = root.path("candidates").get(0);
                         String generatedText = candidate.path("content").path("parts").get(0).path("text").asText();
@@ -132,6 +134,9 @@ public class AiDoubtSolverClient {
                         }
                     }
                 } catch (Exception ex) {
+                    if (model.equals(workingModelCache.get())) {
+                        workingModelCache.compareAndSet(model, null);
+                    }
                     log.warn("Gemini model {} failed: {}", model, ex.getMessage());
                 }
             }
