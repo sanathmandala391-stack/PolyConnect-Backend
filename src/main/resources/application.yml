@@ -116,6 +116,10 @@ polyconnect:
   sbtet:
     base-url: https://www.sbtet.telangana.gov.in/api/api
     sync-cron: "${SBTET_SYNC_CRON:0 0 2 * * ?}" # Run daily at 2:00 AM off-peak (prevents DB/HTTP saturation every 10m)
+  results:
+    sync-cron: "${RESULTS_SYNC_CRON:0 0 */2 * * *}" # Checks SBTET for new results every 2 hours (set to "-" to disable)
+  portal:
+    frontend-url: ${FRONTEND_URL:https://polyconnect-two.vercel.app}
   gemini:
     api-key: ${GEMINI_API_KEY:}
     model: ${GEMINI_MODEL:gemini-2.5-flash-lite}

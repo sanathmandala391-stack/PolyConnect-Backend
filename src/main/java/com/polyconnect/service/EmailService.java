@@ -1,5 +1,6 @@
 package com.polyconnect.service;
 
+import jakarta.mail.internet.MimeMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -9,9 +10,11 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -67,6 +70,10 @@ public class EmailService {
     }
 
     public boolean sendEmail(String to, String subject, String content) {
+        return sendEmail(to, subject, content, null);
+    }
+
+    public boolean sendEmail(String to, String subject, String textContent, String htmlContent) {
         if (to == null || to.trim().isEmpty() || !to.contains("@")) {
             log.warn("Invalid email address: {}", to);
             return false;
@@ -86,7 +93,8 @@ public class EmailService {
                 payload.put("sender", Map.of("email", senderEmail, "name", "PolyConnect SBTET"));
                 payload.put("to", List.of(Map.of("email", recipient)));
                 payload.put("subject", subject);
-                payload.put("textContent", content);
+                if (textContent != null) payload.put("textContent", textContent);
+                if (htmlContent != null && !htmlContent.isBlank()) payload.put("htmlContent", htmlContent);
 
                 HttpEntity<Map<String, Object>> request = new HttpEntity<>(payload, headers);
                 restTemplate.postForEntity("https://api.brevo.com/v3/smtp/email", request, String.class);
@@ -108,7 +116,8 @@ public class EmailService {
                 payload.put("from", "PolyConnect <onboarding@resend.dev>");
                 payload.put("to", List.of(recipient));
                 payload.put("subject", subject);
-                payload.put("text", content);
+                if (textContent != null) payload.put("text", textContent);
+                if (htmlContent != null && !htmlContent.isBlank()) payload.put("html", htmlContent);
 
                 HttpEntity<Map<String, Object>> request = new HttpEntity<>(payload, headers);
                 restTemplate.postForEntity("https://api.resend.com/emails", request, String.class);
@@ -126,12 +135,22 @@ public class EmailService {
         }
 
         try {
-            SimpleMailMessage message = new SimpleMailMessage();
-            message.setFrom(senderEmail);
-            message.setTo(recipient);
-            message.setSubject(subject);
-            message.setText(content);
-            mailSender.send(message);
+            if (htmlContent != null && !htmlContent.isBlank()) {
+                MimeMessage mimeMessage = mailSender.createMimeMessage();
+                MimeMessageHelper helper = new MimeMessageHelper(mimeMessage, true, StandardCharsets.UTF_8.name());
+                helper.setFrom(senderEmail, "PolyConnect SBTET");
+                helper.setTo(recipient);
+                helper.setSubject(subject);
+                helper.setText(textContent != null ? textContent : "", htmlContent);
+                mailSender.send(mimeMessage);
+            } else {
+                SimpleMailMessage message = new SimpleMailMessage();
+                message.setFrom(senderEmail);
+                message.setTo(recipient);
+                message.setSubject(subject);
+                message.setText(textContent != null ? textContent : "");
+                mailSender.send(message);
+            }
             log.info("Successfully sent email notification to {} via SMTP", recipient);
             return true;
         } catch (Exception e) {

@@ -21,6 +21,7 @@ public interface StudentRepository extends JpaRepository<Student, Long> {
     List<Student> findByCollegeIdAndBranchId(@Param("collegeId") Long collegeId, @Param("branchId") Long branchId);
 
     List<Student> findByCollegeIdAndBranchIdAndStatus(Long collegeId, Long branchId, UserStatus status);
+    List<Student> findByStatus(UserStatus status);
     List<Student> findByCollegeIdAndBranchIdAndDetentionRiskTrue(Long collegeId, Long branchId);
 
     @Query("""
