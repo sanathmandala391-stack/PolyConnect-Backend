@@ -44,11 +44,11 @@ public class PinValidator {
         ParsedPin parsed = parseAndValidate(pin);
 
         if (expectedCollegeCode != null && !parsed.collegeCode().equals(expectedCollegeCode)) {
-            throw new InvalidPinException("PIN college code '" + parsed.collegeCode() + "' does not match selected college code '" + expectedCollegeCode + "'.");
+            throw new InvalidPinException("Student Not Found: PIN college code '" + parsed.collegeCode() + "' does not match selected college code '" + expectedCollegeCode + "'.");
         }
 
         if (expectedBranchCode != null && !parsed.branchCode().equalsIgnoreCase(expectedBranchCode)) {
-            throw new InvalidPinException("PIN branch code '" + parsed.branchCode() + "' does not match selected branch '" + expectedBranchCode + "'.");
+            throw new InvalidPinException("Student Not Found: PIN branch code '" + parsed.branchCode() + "' does not match selected branch '" + expectedBranchCode + "'.");
         }
     }
 }

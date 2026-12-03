@@ -7,9 +7,11 @@ import com.polyconnect.exception.ResourceNotFoundException;
 import com.polyconnect.integration.ai.AiDoubtSolverClient;
 import com.polyconnect.repository.DoubtRepository;
 import com.polyconnect.repository.ReputationRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.security.access.AccessDeniedException;
 
 import java.util.List;
@@ -20,15 +22,27 @@ public class DoubtService {
     private final DoubtRepository doubtRepository;
     private final AiDoubtSolverClient aiDoubtSolverClient;
     private final ReputationRepository reputationRepository;
+    private final TransactionTemplate transactionTemplate;
 
     public DoubtService(
         DoubtRepository doubtRepository,
         AiDoubtSolverClient aiDoubtSolverClient,
         ReputationRepository reputationRepository
     ) {
+        this(doubtRepository, aiDoubtSolverClient, reputationRepository, null);
+    }
+
+    @Autowired
+    public DoubtService(
+        DoubtRepository doubtRepository,
+        AiDoubtSolverClient aiDoubtSolverClient,
+        ReputationRepository reputationRepository,
+        TransactionTemplate transactionTemplate
+    ) {
         this.doubtRepository = doubtRepository;
         this.aiDoubtSolverClient = aiDoubtSolverClient;
         this.reputationRepository = reputationRepository;
+        this.transactionTemplate = transactionTemplate;
     }
 
     @Transactional(readOnly = true)
@@ -55,7 +69,10 @@ public class DoubtService {
         doubtRepository.delete(doubt);
     }
 
-    @Transactional
+    /**
+     * Calls the external AI solver BEFORE opening a database transaction so HikariCP connections
+     * are never held across multi-second Gemini API network calls (eliminates connection leaks).
+     */
     public Doubt askDoubt(Doubt doubtInput, User student) {
         Doubt doubt = new Doubt();
         doubt.setStudent(student);
@@ -90,7 +107,7 @@ public class DoubtService {
         // Check if a valid AI solution is already provided
         String aiSolution = doubtInput.getAiSolution();
         if (aiSolution == null || aiSolution.isBlank() || aiSolution.startsWith("### SBTET AI Academic Mentor\n\nHere is guidance")) {
-            // Invoke backend AI Doubt Solver with SBTET syllabus prompt
+            // Invoke backend AI Doubt Solver OUTSIDE any DB transaction
             aiSolution = aiDoubtSolverClient.solveDoubt(
                 subjectCode,
                 subjectName,
@@ -103,6 +120,13 @@ public class DoubtService {
         doubt.setAiSolution(aiSolution);
         doubt.setAiStatus("RESOLVED");
 
+        if (transactionTemplate != null) {
+            return transactionTemplate.execute(status -> persistDoubtAndAwardPoints(doubt, student));
+        }
+        return persistDoubtAndAwardPoints(doubt, student);
+    }
+
+    private Doubt persistDoubtAndAwardPoints(Doubt doubt, User student) {
         Doubt saved = doubtRepository.save(doubt);
 
         // Increase student reputation activity points safely

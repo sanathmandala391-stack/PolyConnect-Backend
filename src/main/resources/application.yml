@@ -1,14 +1,43 @@
-# Shared Configuration (TiDB Cloud + Render + Localhost)
+# ============================================================================
+# POLYCONNECT - UNIFIED APPLICATION CONFIGURATION
+# Toggle between Localhost (MySQL Workbench) and Production (Render + TiDB Cloud)
+# by keeping ONE datasource block active and commenting out the other.
+# ============================================================================
+
 spring:
   config:
     import: optional:file:.env[.properties],optional:file:../.env[.properties],optional:file:backend/.env[.properties],optional:file:poly2Backend/backend/.env[.properties]
   application:
     name: POLYCONNECT
+
+  # ==========================================================================
+  # [START] LOCALHOST DATABASE (MySQL Workbench - Active Now)
+  # Note: Comment this block and uncomment PRODUCTION block if not using
+  # Render Environment Variables (SPRING_DATASOURCE_URL / DB_HOST / DB_USER).
+  # ==========================================================================
+#  datasource:
+#    url: ${SPRING_DATASOURCE_URL:${DB_URL:jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:defaultdb}?sslMode=${DB_SSL_MODE:PREFERRED}&allowPublicKeyRetrieval=${DB_ALLOW_PUBLIC_KEY_RETRIEVAL:true}&enabledTLSProtocols=TLSv1.2,TLSv1.3&serverTimezone=UTC&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048&useServerPrepStmts=true&rewriteBatchedStatements=true&tcpKeepAlive=true}}
+#    username: ${DB_USER:root}
+#    password: ${DB_PASSWORD:Jzv2s1YzhUaP5Nfx}
+#    driver-class-name: com.mysql.cj.jdbc.Driver
+  # ==========================================================================
+  # [END] LOCALHOST DATABASE
+  # ==========================================================================
+
+  # ==========================================================================
+  # [START] PRODUCTION DATABASE (Render + TiDB Cloud - Commented for Localhost)
+  # Uncomment this block (and comment LOCALHOST block above) for Production
+  # if not overriding DB_HOST / DB_PORT / DB_USER via Render Environment Vars.
+  # ==========================================================================
   datasource:
     url: ${SPRING_DATASOURCE_URL:${DB_URL:jdbc:mysql://${DB_HOST:gateway01.ap-southeast-1.prod.aws.tidbcloud.com}:${DB_PORT:4000}/${DB_NAME:defaultdb}?sslMode=${DB_SSL_MODE:VERIFY_IDENTITY}&allowPublicKeyRetrieval=${DB_ALLOW_PUBLIC_KEY_RETRIEVAL:false}&enabledTLSProtocols=TLSv1.2,TLSv1.3&serverTimezone=UTC&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048&useServerPrepStmts=true&rewriteBatchedStatements=true&tcpKeepAlive=true}}
     username: ${DB_USER:ggqtWGnBNrw2Ea9.root}
     password: ${DB_PASSWORD:}
     driver-class-name: com.mysql.cj.jdbc.Driver
+  # ==========================================================================
+  # [END] PRODUCTION DATABASE (Render + TiDB Cloud)
+  # ==========================================================================
+
     hikari:
       pool-name: PolyConnectHikariPool
       maximum-pool-size: ${HIKARI_MAX_POOL:5}
@@ -61,6 +90,9 @@ spring:
     repair-on-migrate: true
     locations: classpath:db/migration
 
+# ============================================================================
+# SHARED SERVER, MONITORING & FEATURE CONFIGURATION (Localhost & Production)
+# ============================================================================
 server:
   port: ${PORT:8080}
   servlet:
@@ -122,7 +154,7 @@ polyconnect:
     frontend-url: ${FRONTEND_URL:https://polyconnect-two.vercel.app}
   gemini:
     api-key: ${GEMINI_API_KEY:}
-    model: ${GEMINI_MODEL:gemini-2.5-flash-lite}
+    model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
 
   whatsapp:
     graph-api-url: ${WHATSAPP_GRAPH_API_URL:https://graph.facebook.com}

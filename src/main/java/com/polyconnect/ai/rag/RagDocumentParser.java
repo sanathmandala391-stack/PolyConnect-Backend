@@ -25,12 +25,7 @@ public class RagDocumentParser {
 
             // If it's a PDF document
             if (base64Data.startsWith("data:application/pdf") || isPdfHeader(decoded)) {
-                try (PDDocument doc = Loader.loadPDF(decoded)) {
-                    PDFTextStripper stripper = new PDFTextStripper();
-                    stripper.setSortByPosition(true);
-                    String text = stripper.getText(doc);
-                    return (text != null) ? text.trim() : "";
-                }
+                return extractPdfText(decoded);
             }
 
             // If it's plain text or source code
@@ -40,6 +35,48 @@ public class RagDocumentParser {
             System.err.println("Could not parse document: " + ex.getMessage());
             return "[Attached Document Preview - Text extraction completed]";
         }
+    }
+
+    /**
+     * Extracts plain text from raw PDF bytes using Apache PDFBox.
+     */
+    public String extractPdfText(byte[] pdfBytes) {
+        if (pdfBytes == null || pdfBytes.length == 0 || !isPdfHeader(pdfBytes)) {
+            return "";
+        }
+        try (PDDocument doc = Loader.loadPDF(pdfBytes)) {
+            PDFTextStripper stripper = new PDFTextStripper();
+            stripper.setSortByPosition(true);
+            String text = stripper.getText(doc);
+            return text != null ? text.trim() : "";
+        } catch (Exception ex) {
+            System.err.println("Could not parse PDF bytes: " + ex.getMessage());
+            return "";
+        }
+    }
+
+    /**
+     * Extracts text per page from raw PDF bytes so long SBTET rule PDFs can be chunked accurately.
+     */
+    public java.util.List<String> extractPdfPages(byte[] pdfBytes) {
+        java.util.List<String> pages = new java.util.ArrayList<>();
+        if (pdfBytes == null || pdfBytes.length == 0 || !isPdfHeader(pdfBytes)) {
+            return pages;
+        }
+        try (PDDocument doc = Loader.loadPDF(pdfBytes)) {
+            PDFTextStripper stripper = new PDFTextStripper();
+            stripper.setSortByPosition(true);
+            int total = doc.getNumberOfPages();
+            for (int p = 1; p <= total; p++) {
+                stripper.setStartPage(p);
+                stripper.setEndPage(p);
+                String text = stripper.getText(doc);
+                pages.add(text != null ? text.trim() : "");
+            }
+        } catch (Exception ex) {
+            System.err.println("Could not extract PDF pages: " + ex.getMessage());
+        }
+        return pages;
     }
 
     private boolean isPdfHeader(byte[] bytes) {

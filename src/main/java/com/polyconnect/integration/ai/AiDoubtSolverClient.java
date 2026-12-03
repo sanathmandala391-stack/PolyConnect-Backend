@@ -32,11 +32,11 @@ public class AiDoubtSolverClient {
             @Qualifier("aiRestClientBuilder") RestClient.Builder aiRestClientBuilder,
             ObjectMapper objectMapper,
             @Value("${polyconnect.gemini.api-key:}") String apiKey,
-            @Value("${polyconnect.gemini.model:gemini-2.5-flash-lite}") String modelName
+            @Value("${polyconnect.gemini.model:gemini-3.5-flash-lite}") String modelName
     ) {
         String envKey = System.getenv("GEMINI_API_KEY");
         this.apiKey = (apiKey != null && !apiKey.isBlank()) ? apiKey.trim() : (envKey != null ? envKey.trim() : "");
-        this.modelName = (modelName != null && !modelName.isBlank()) ? modelName.trim() : "gemini-2.5-flash-lite";
+        this.modelName = (modelName != null && !modelName.isBlank()) ? modelName.trim() : "gemini-3.5-flash-lite";
         this.restClient = aiRestClientBuilder
                 .baseUrl("https://generativelanguage.googleapis.com/v1beta")
                 .defaultHeader("User-Agent", "PolyConnect-SBTET-AI")
@@ -109,10 +109,11 @@ public class AiDoubtSolverClient {
             String cachedModel = workingModelCache.get();
             if (cachedModel != null && !cachedModel.isBlank()) candidateModels.add(cachedModel);
             candidateModels.add(this.modelName);
-            candidateModels.add("gemini-2.5-flash-lite");
-            candidateModels.add("gemini-2.5-flash");
+            candidateModels.add("gemini-3.5-flash-lite");
+            candidateModels.add("gemini-flash-lite-latest");
+            candidateModels.add("gemini-3.5-flash");
+            candidateModels.add("gemini-3.8-flash");
             candidateModels.add("gemini-flash-latest");
-            candidateModels.add("gemini-2.0-flash");
 
             for (String model : candidateModels) {
                 try {

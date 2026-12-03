@@ -18,6 +18,21 @@ public final class StudentContext {
         REQUEST_SCOPED_STUDENT.set(student);
     }
 
+    public static Student getScopedStudent() {
+        return REQUEST_SCOPED_STUDENT.get();
+    }
+
+    public static Long getCurrentStudentIdOrNull() {
+        Student s = REQUEST_SCOPED_STUDENT.get();
+        if (s != null && s.getId() != null) return s.getId();
+        try {
+            UserPrincipal principal = TenantContext.getCurrentUser();
+            return principal != null ? principal.getId() : null;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     public static void clearScopedStudent() {
         REQUEST_SCOPED_STUDENT.remove();
     }

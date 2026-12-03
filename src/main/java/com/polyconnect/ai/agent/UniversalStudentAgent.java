@@ -3,6 +3,7 @@ package com.polyconnect.ai.agent;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.polyconnect.ai.rag.RagService;
+import com.polyconnect.ai.security.StudentContext;
 import com.polyconnect.ai.tools.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,7 +53,7 @@ public class UniversalStudentAgent {
             @Qualifier("aiRestClientBuilder") RestClient.Builder aiRestClientBuilder,
             ObjectMapper objectMapper,
             @Value("${polyconnect.gemini.api-key:}") String apiKey,
-            @Value("${polyconnect.gemini.model:gemini-2.5-flash-lite}") String defaultModel
+            @Value("${polyconnect.gemini.model:gemini-3.5-flash-lite}") String defaultModel
     ) {
         this.attendanceTools = attendanceTools;
         this.resultTools = resultTools;
@@ -66,7 +67,7 @@ public class UniversalStudentAgent {
 
         String envKey = System.getenv("GEMINI_API_KEY");
         this.apiKey = (apiKey != null && !apiKey.isBlank()) ? apiKey.trim() : (envKey != null ? envKey.trim() : "");
-        this.defaultModel = (defaultModel != null && !defaultModel.isBlank()) ? defaultModel.trim() : "gemini-2.5-flash-lite";
+        this.defaultModel = (defaultModel != null && !defaultModel.isBlank()) ? defaultModel.trim() : "gemini-3.5-flash-lite";
 
         this.restClient = aiRestClientBuilder
                 .baseUrl("https://generativelanguage.googleapis.com/v1beta")
@@ -241,10 +242,11 @@ public class UniversalStudentAgent {
         String cached = workingModelCache.get();
         if (cached != null && !cached.isBlank()) set.add(cached);
         set.add(this.defaultModel);
-        set.add("gemini-2.5-flash-lite");
-        set.add("gemini-2.5-flash");
+        set.add("gemini-3.5-flash-lite");
+        set.add("gemini-flash-lite-latest");
+        set.add("gemini-3.5-flash");
+        set.add("gemini-3.8-flash");
         set.add("gemini-flash-latest");
-        set.add("gemini-2.0-flash");
         return new ArrayList<>(set);
     }
 
@@ -275,9 +277,28 @@ public class UniversalStudentAgent {
 
             if (lower.contains("condonation") || lower.contains("regulation") || lower.contains("backlog")
                     || lower.contains("promotion") || lower.contains("revaluation") || lower.contains("rule")
-                    || lower.contains("c24") || lower.contains("c21") || lower.contains("passing mark")) {
-                toolsInvoked.add("searchSbtetRegulations");
-                data.put("sbtetRegulations", ragService.searchRegulations(userMessage));
+                    || lower.contains("c24") || lower.contains("c-24") || lower.contains("c21") || lower.contains("c-21")
+                    || lower.contains("passing mark") || lower.contains("exception") || lower.contains("exemption")
+                    || lower.contains("exempt") || lower.contains("credit") || lower.contains("120")
+                    || lower.contains("diploma") || lower.contains("eligibility") || lower.contains("cgpa")
+                    || lower.contains("sgpa") || lower.contains("percentage") || lower.contains("industrial")
+                    || lower.contains("swayam") || lower.contains("nptel") || lower.contains("detained")
+                    || lower.contains("readmission") || lower.contains("waiver") || lower.contains("minor")
+                    || lower.contains("circular") || lower.contains("notification") || lower.contains("notice")
+                    || lower.contains("announcement") || lower.contains("update") || lower.contains("exam")
+                    || lower.contains("certificate") || lower.contains("bonafide") || lower.contains("timetable")
+                    || lower.contains("schedule") || lower.contains("sbtet")) {
+                Long studentId = null;
+                Long collegeId = null;
+                try {
+                    studentId = StudentContext.getCurrentStudentIdOrNull();
+                    var st = StudentContext.getScopedStudent();
+                    if (st != null && st.getCollege() != null) {
+                        collegeId = st.getCollege().getId();
+                    }
+                } catch (Exception ignored) {}
+                toolsInvoked.add("searchSbtetChunks");
+                data.put("sbtetVerifiedChunks", ragService.searchSbtetChunks(userMessage, studentId, collegeId));
             }
 
             if (lower.contains("result") || lower.contains("cgpa") || lower.contains("sgpa")
@@ -356,7 +377,10 @@ public class UniversalStudentAgent {
                 }
                 case "searchSbtetRegulations" -> {
                     String q = args.has("query") ? args.path("query").asText("") : "";
-                    yield Map.of("regulations", ragService.searchRegulations(q));
+                    Long sid = StudentContext.getCurrentStudentIdOrNull();
+                    var st = StudentContext.getScopedStudent();
+                    Long cid = (st != null && st.getCollege() != null) ? st.getCollege().getId() : null;
+                    yield Map.of("sbtetVerifiedChunks", ragService.searchSbtetChunks(q, sid, cid));
                 }
                 default -> Map.of("error", "Unknown tool: " + name);
             };
@@ -482,11 +506,11 @@ public class UniversalStudentAgent {
 
         declarations.add(Map.of(
             "name", "searchSbtetRegulations",
-            "description", "RAG Knowledge Search: Searches official Telangana SBTET C21/C24 Academic Regulations for rules on attendance condonation, detention, promotion backlogs, passing marks, revaluation, industrial training, or TG-ECET.",
+            "description", "Searches real fetched SBTET circulars, portal announcements, student notifications, certificate updates, and exam sessions. Never invent rules outside these chunks.",
             "parameters", Map.of(
                 "type", "OBJECT",
                 "properties", Map.of(
-                    "query", Map.of("type", "STRING", "description", "Search topic e.g. condonation, backlog promotion, passing marks, revaluation")
+                    "query", Map.of("type", "STRING", "description", "Keywords to search inside live SBTET circulars, announcements, and notifications")
                 ),
                 "required", List.of("query")
             )
@@ -544,11 +568,24 @@ public class UniversalStudentAgent {
                 "- **Guidance:** " + fee.get("guidance"), toolsInvoked);
         }
 
-        if (lower.contains("circular") || lower.contains("notice") || lower.contains("announcement") || lower.contains("update")) {
-            toolsInvoked.add("searchSbtetCirculars");
-            Map<String, Object> circ = notificationTools.searchSbtetCirculars("");
-            return new AgentResponse("### SBTET Official Circulars\n\n" +
-                "Active circulars (" + circ.get("resultsCount") + " matched) are synced from the SBTET Telangana master portal. Visit the Circulars tab to download official PDFs.", toolsInvoked);
+        if (lower.contains("circular") || lower.contains("notice") || lower.contains("announcement")
+                || lower.contains("update") || lower.contains("rule") || lower.contains("exception")
+                || lower.contains("exemption") || lower.contains("credit") || lower.contains("120")
+                || lower.contains("c24") || lower.contains("c-24") || lower.contains("c21")
+                || lower.contains("promotion") || lower.contains("condonation") || lower.contains("diploma")) {
+            Long sid = null;
+            Long cid = null;
+            try {
+                sid = StudentContext.getCurrentStudentIdOrNull();
+                var st = StudentContext.getScopedStudent();
+                if (st != null && st.getCollege() != null) cid = st.getCollege().getId();
+            } catch (Exception ignored) {}
+            toolsInvoked.add("searchSbtetChunks");
+            List<Map<String, String>> chunks = ragService.searchSbtetChunks(userMessage, sid, cid);
+            if (!chunks.isEmpty()) {
+                Map<String, String> top = chunks.get(0);
+                return new AgentResponse(summarizeChunkTo30Words(userMessage, top), toolsInvoked);
+            }
         }
 
         if (lower.contains("profile") || lower.contains("who am i") || lower.contains("my details") || lower.contains("college")) {
@@ -561,13 +598,50 @@ public class UniversalStudentAgent {
         }
 
         return new AgentResponse(
-            "Namaste! I am your POLYCONNECT AI Student Assistant. You can ask me:\n\n" +
-            "1. *'How much is my attendance?'*\n" +
-            "2. *'How many classes must I attend to reach 75%?'*\n" +
-            "3. *'Show my latest semester results and CGPA'*\n" +
-            "4. *'What is my fee status?'*\n" +
-            "5. *'Check SBTET circulars'* or ask any diploma subject concept (C, Java, Python, Math, DBMS)!",
+            "Ask about your attendance %, 75% target, semester results, CGPA, exam fees, live SBTET circulars, certificates, or diploma subjects.",
             toolsInvoked
         );
+    }
+
+    private String summarizeChunkTo30Words(String query, Map<String, String> chunk) {
+        String category = chunk.getOrDefault("category", "");
+        String content = chunk.getOrDefault("content", "");
+        String date = chunk.getOrDefault("date", "");
+        if ("C24-Credits-Rule".equals(category)) {
+            return "Per SBTET Circular (18-11-2026), earning all 120 out of 120 credits is mandatory for C-24 Diploma completion. There is no credit exception or exemption.";
+        }
+        String cleaned = content
+                .replaceAll("(?i)\\[Official Summary:([^\\]]+)\\]", "$1")
+                .replaceAll("(?i)(STATE BOARD OF TECHNICAL|TELANGANA\\s*::|Sir/Madam,?\\s*|File No\\.[^\\n]+|SECRETARY|Digitally signed[^\\n]+)", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+
+        String qLower = query != null ? query.toLowerCase().replaceAll("\\bc-(\\d{2})\\b", "c$1") : "";
+        String[] tokens = qLower.split("[^a-z0-9]+");
+        String bestSentence = "";
+        int bestScore = -1;
+        for (String s : cleaned.split("(?<=[.!?])\\s+")) {
+            String trimmed = s.trim();
+            if (trimmed.length() < 20) continue;
+            String sLower = trimmed.toLowerCase().replaceAll("\\bc-(\\d{2})\\b", "c$1");
+            int sc = 0;
+            for (String t : tokens) {
+                if (t.length() >= 3 && sLower.contains(t)) sc += 3;
+            }
+            if (sLower.contains("120") || sLower.contains("mandatory") || sLower.contains("condonation")
+                    || sLower.contains("75%") || sLower.contains("65%") || sLower.contains("promoted")) {
+                sc += 2;
+            }
+            if (sc > bestScore) {
+                bestScore = sc;
+                bestSentence = trimmed;
+            }
+        }
+        String chosen = bestSentence.isBlank() ? cleaned : bestSentence;
+        String[] words = chosen.split("\\s+");
+        if (words.length > 28) {
+            chosen = String.join(" ", Arrays.copyOf(words, 28)) + "...";
+        }
+        return date.isBlank() ? chosen : chosen + " (Dated " + date + ")";
     }
 }

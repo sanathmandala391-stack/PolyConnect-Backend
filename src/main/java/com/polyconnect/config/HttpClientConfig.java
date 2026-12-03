@@ -41,7 +41,7 @@ public class HttpClientConfig {
     @Bean("aiRestClientBuilder")
     public RestClient.Builder aiRestClientBuilder(HttpClient sharedJavaHttpClient) {
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(sharedJavaHttpClient);
-        factory.setReadTimeout(Duration.ofSeconds(25));
+        factory.setReadTimeout(Duration.ofSeconds(12));
         return RestClient.builder().requestFactory(factory);
     }
 }
