@@ -101,7 +101,14 @@ public class RagService {
             }
 
             if ("SBTET_OFFICIAL_PDF".equals(c.source()) && score > 0) {
-                score += 4;
+                score += 6;
+            }
+            if (normalizedQuery.contains("c21")) {
+                if ("C21-Promotion-Rules".equals(c.category())) score += 15;
+                if ("C24-Credits-Rule".equals(c.category()) || titleNorm.contains("c24")) score -= 12;
+            } else if (normalizedQuery.contains("c24")) {
+                if ("C24-Credits-Rule".equals(c.category())) score += 15;
+                if ("C21-Promotion-Rules".equals(c.category())) score -= 12;
             }
 
             // Slightly prioritize newest chunks when query asks for latest/recent updates
@@ -336,10 +343,14 @@ public class RagService {
                             url = "https://sbtet.telangana.gov.in/downloads/Circular/C-24 Preamble (Signed on 30.08.2024).pdf";
                         } else if (fname.contains("Promotion-Rules")) {
                             int pageNum = p + 1;
-                            title = "SBTET Official Circular: Promotion Rules from A.Y. 2024-25 (Page " + pageNum + ")";
-                            category = "Promotion-Rules";
+                            title = "SBTET C-21 & C-18 Official Promotion Rules from A.Y. 2024-25 (Page " + pageNum + ")";
+                            category = "C21-Promotion-Rules";
                             date = "2023-07-04";
                             url = "https://www.sbtet.telangana.gov.in/downloads/Circular/6-Lr to clgs reg implementation of promotion rules for the A.Y. 2024-25.pdf";
+                            if (pageNum == 1) {
+                                cleanText = cleanText
+                                    + "\n[Official Summary: For C-21 & C-18 schemes, promotion requires 75% attendance (65% on medical grounds, 90% in 6th-sem Industrial Training) plus cumulative credits: 25 credits up to II Sem (to enter 3rd/4th Sem) and 75 credits up to IV Sem (to enter 5th/6th Sem).]";
+                            }
                         } else {
                             title = fname.replace(".pdf", "") + (pages.size() > 1 ? " (Page " + (p + 1) + ")" : "");
                             category = "Official-Circular-PDF";

@@ -104,21 +104,62 @@ public class AttendanceTools {
             return res;
         }
 
-        int p = att.getPresentDays();
-        int w = att.getWorkingDays();
-        double currentPer = att.getCurrentStandingPercentage().doubleValue();
+        int p = att.getPresentDays() != null ? att.getPresentDays() : 0;
+        int w = att.getWorkingDays() != null ? att.getWorkingDays() : 0;
+        int absent = att.getAbsentDays() != null ? att.getAbsentDays() : Math.max(0, w - p);
+        int examsTotal = (att.getExamsWorkingDays() != null && att.getExamsWorkingDays() > 0) ? att.getExamsWorkingDays() : 90;
+        double dailyGain = BigDecimal.valueOf(100.0 / examsTotal).setScale(3, RoundingMode.HALF_UP).doubleValue();
+
+        double currentPer = att.getCurrentStandingPercentage() != null ? att.getCurrentStandingPercentage().doubleValue() : 0.0;
+        double examEligibilityPer = att.getExamEligibilityPercentage() != null
+                ? att.getExamEligibilityPercentage().doubleValue()
+                : BigDecimal.valueOf((p * 100.0) / examsTotal).setScale(2, RoundingMode.HALF_UP).doubleValue();
+
         res.put("currentStandingPercentage", currentPer);
+        res.put("examEligibilityPercentage", examEligibilityPer);
         res.put("currentPresentDays", p);
         res.put("currentWorkingDays", w);
+        res.put("currentAbsentDays", absent);
+        res.put("examsTotalWorkingDays", examsTotal);
+        res.put("dailyPercentagePerDay", dailyGain);
 
         double T = targetPercentage;
+        int requiredPresentSem = (int) Math.ceil((T / 100.0) * examsTotal);
+        int additionalDaysSem = Math.max(0, requiredPresentSem - p);
+        int maxLeavesInSemester = (int) Math.floor(((100.0 - T) / 100.0) * examsTotal);
+        int leavesRemainingSem = Math.max(0, maxLeavesInSemester - absent);
+        int remainingWorkingDays = Math.max(0, examsTotal - w);
+        leavesRemainingSem = Math.min(leavesRemainingSem, remainingWorkingDays);
+
+        res.put("requiredPresentDaysForTarget", requiredPresentSem);
+        res.put("additionalDaysNeededForSemesterTarget", additionalDaysSem);
+        res.put("maxLeavesAllowedInSemester", maxLeavesInSemester);
+        res.put("leavesRemainingWithoutDetention", leavesRemainingSem);
+        res.put("remainingWorkingDaysInSemester", remainingWorkingDays);
+
+        res.put("statusSummary", String.format(
+            "Your SBTET exam attendance is %.2f%% (%d of %d semester days), while your current standing is %.2f%% (%d of %d conducted days).",
+            examEligibilityPer, p, examsTotal, currentPer, p, w
+        ));
+        res.put("targetAdvice", additionalDaysSem == 0
+            ? String.format("You already reached %d%% (%d total present days out of %d at %.3f%%/day).", targetPercentage, requiredPresentSem, examsTotal, dailyGain)
+            : String.format("You need %d more present days (%d total out of %d) to reach %d%%, gaining +%.3f%% per day.", additionalDaysSem, requiredPresentSem, examsTotal, targetPercentage, dailyGain)
+        );
+        res.put("leaveAdvice", leavesRemainingSem == 0
+            ? String.format("You have 0 safe leaves left for %d%% because you already missed %d of the %d allowed absences in a %d-day semester.", targetPercentage, absent, maxLeavesInSemester, examsTotal)
+            : String.format("Out of %d allowed absences in a %d-day semester, you missed %d days, so you can safely take up to %d more leaves.", maxLeavesInSemester, examsTotal, absent, leavesRemainingSem)
+        );
+        res.put("whyStandingAdvice", String.format(
+            "%.2f%% is your current standing because you attended %d of %d conducted days (%d absent). Your exam attendance out of %d days is %.2f%%.",
+            currentPer, p, w, absent, examsTotal, examEligibilityPer
+        ));
 
         if (currentPer >= T) {
             // How many classes can be missed: (100*P - T*W) / T
             int canMiss = (int) Math.floor((100.0 * p - T * w) / T);
             res.put("status", "ABOVE_TARGET");
             res.put("canMissClassesWithoutDetention", Math.max(0, canMiss));
-            res.put("advice", "You are currently above " + targetPercentage + "%. You can miss up to " + canMiss + " classes without falling below " + targetPercentage + "%.");
+            res.put("advice", res.get("statusSummary"));
         } else {
             // How many consecutive classes needed: ceil((T*W - 100*P) / (100 - T))
             if (T >= 100.0) {
@@ -128,7 +169,7 @@ public class AttendanceTools {
                 int needed = (int) Math.ceil((T * w - 100.0 * p) / (100.0 - T));
                 res.put("status", "BELOW_TARGET");
                 res.put("classesNeededToReachTarget", Math.max(0, needed));
-                res.put("advice", "To reach " + targetPercentage + "%, you must attend the next " + needed + " consecutive classes without absence.");
+                res.put("advice", res.get("targetAdvice"));
             }
         }
 

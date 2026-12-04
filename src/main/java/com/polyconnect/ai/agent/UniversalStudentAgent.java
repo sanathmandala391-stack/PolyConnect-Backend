@@ -90,7 +90,8 @@ public class UniversalStudentAgent {
         String effectiveKey = (this.apiKey != null && !this.apiKey.isBlank()) ? this.apiKey : System.getenv("GEMINI_API_KEY");
 
         // Pre-fetch verified portal data for clear intents so Gemini answers in 1 round-trip instead of 2
-        Map<String, Object> prefetchedContext = prefetchIntentContext(userMessage, toolsInvoked);
+        String contextualQuery = buildContextualQuery(userMessage, conversationHistory);
+        Map<String, Object> prefetchedContext = prefetchIntentContext(contextualQuery, toolsInvoked);
 
         StringBuilder effectiveMsgBuilder = new StringBuilder(userMessage != null ? userMessage : "");
         if (attachmentText != null && !attachmentText.isBlank()) {
@@ -110,7 +111,7 @@ public class UniversalStudentAgent {
         String effectiveUserMessage = effectiveMsgBuilder.toString();
 
         if (effectiveKey == null || effectiveKey.isBlank()) {
-            return executeOfflineFallback(effectiveUserMessage, toolsInvoked);
+            return executeOfflineFallback(contextualQuery, toolsInvoked);
         }
 
         try {
@@ -132,8 +133,8 @@ public class UniversalStudentAgent {
             ));
 
             Map<String, Object> generationConfig = Map.of(
-                "temperature", 0.25,
-                "maxOutputTokens", 900
+                "temperature", 0.2,
+                "maxOutputTokens", 2048
             );
 
             Map<String, Object> requestBody = new HashMap<>();
@@ -214,11 +215,15 @@ public class UniversalStudentAgent {
 
                         if (finalResponse != null) {
                             JsonNode finalRoot = objectMapper.readTree(finalResponse);
-                            String finalText = finalRoot.path("candidates").get(0).path("content").path("parts").get(0).path("text").asText();
-                            return new AgentResponse(finalText, toolsInvoked);
+                            String finalText = extractNonThoughtText(
+                                finalRoot.path("candidates").get(0).path("content").path("parts")
+                            );
+                            if (finalText != null && !finalText.isBlank()) {
+                                return new AgentResponse(finalText, toolsInvoked);
+                            }
                         }
                     } else {
-                        String text = parts.get(0).path("text").asText();
+                        String text = extractNonThoughtText(parts);
                         if (text != null && !text.isBlank()) {
                             return new AgentResponse(text, toolsInvoked);
                         }
@@ -234,7 +239,55 @@ public class UniversalStudentAgent {
             log.error("Universal agent execution error: {}", ex.getMessage());
         }
 
-        return executeOfflineFallback(userMessage, toolsInvoked);
+        return executeOfflineFallback(contextualQuery, toolsInvoked);
+    }
+
+    private String extractNonThoughtText(JsonNode parts) {
+        if (parts == null || !parts.isArray()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (JsonNode part : parts) {
+            if (part.path("thought").asBoolean(false)) continue;
+            if (part.has("text")) {
+                sb.append(part.path("text").asText(""));
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    /**
+     * Merges short follow-up questions (e.g. "for c-21", "and leaves?") with the previous user message
+     * so RAG chunk search and intent pre-fetching retain the prior topic.
+     */
+    private String buildContextualQuery(String userMessage, List<Map<String, String>> history) {
+        String current = userMessage != null ? userMessage.trim() : "";
+        if (current.isBlank() || history == null || history.isEmpty()) return current;
+
+        String[] words = current.split("\\s+");
+        String lower = current.toLowerCase();
+        boolean isShortFollowUp = words.length <= 4
+                || lower.startsWith("for ")
+                || lower.startsWith("what about ")
+                || lower.startsWith("how about ")
+                || lower.startsWith("and ");
+        if (!isShortFollowUp) return current;
+
+        String prevUser = "";
+        for (int i = history.size() - 1; i >= 0; i--) {
+            Map<String, String> h = history.get(i);
+            if ("user".equalsIgnoreCase(h.get("role")) && h.get("content") != null && !h.get("content").isBlank()) {
+                prevUser = h.get("content").trim();
+                break;
+            }
+        }
+        if (prevUser.isBlank()) return current;
+
+        // If switching scheme (e.g. previous "c-24 exception rules" -> now "for c-21"), swap out old scheme token
+        if (lower.matches(".*\\bc-?21\\b.*")) {
+            prevUser = prevUser.replaceAll("(?i)\\bc-?24\\b", "").trim();
+        } else if (lower.matches(".*\\bc-?24\\b.*")) {
+            prevUser = prevUser.replaceAll("(?i)\\bc-?21\\b", "").trim();
+        }
+        return (prevUser + " " + current).replaceAll("\\s+", " ").trim();
     }
 
     private List<String> buildOrderedCandidateModels() {
@@ -261,14 +314,12 @@ public class UniversalStudentAgent {
 
         try {
             if (lower.contains("attendance") || lower.contains("present") || lower.contains("absent")
-                    || lower.contains("detention") || lower.contains("75%") || lower.contains("classes")) {
+                    || lower.contains("detention") || lower.contains("75") || lower.contains("classes")
+                    || lower.contains("leave") || lower.contains("1.111")) {
                 toolsInvoked.add("getMyAttendance");
                 data.put("attendance", attendanceTools.getMyAttendance());
-                if (lower.contains("reach") || lower.contains("miss") || lower.contains("75")
-                        || lower.contains("how many class") || lower.contains("target")) {
-                    toolsInvoked.add("calculateAttendanceTarget");
-                    data.put("attendanceTarget75", attendanceTools.calculateAttendanceTarget(75));
-                }
+                toolsInvoked.add("calculateAttendanceTarget");
+                data.put("attendanceTarget75", attendanceTools.calculateAttendanceTarget(75));
                 if (lower.contains("history") || lower.contains("trend") || lower.contains("month")) {
                     toolsInvoked.add("getAttendanceHistory");
                     data.put("attendanceHistory", attendanceTools.getAttendanceHistory());
@@ -522,29 +573,28 @@ public class UniversalStudentAgent {
     private AgentResponse executeOfflineFallback(String userMessage, List<String> toolsInvoked) {
         String lower = userMessage != null ? userMessage.toLowerCase() : "";
 
-        if (lower.contains("attendance") || lower.contains("present") || lower.contains("absent") || lower.contains("detention") || lower.contains("percentage")) {
-            toolsInvoked.add("getMyAttendance");
-            Map<String, Object> att = attendanceTools.getMyAttendance();
-
-            if ("NO_RECORDS".equals(att.get("status"))) {
-                return new AgentResponse("Your attendance records are not yet synchronized for the current semester. Please verify in the Attendance Register.", toolsInvoked);
+        if (lower.contains("attendance") || lower.contains("present") || lower.contains("absent")
+                || lower.contains("detention") || lower.contains("percentage")
+                || lower.contains("leave") || lower.contains("75") || lower.contains("1.111")
+                || lower.matches(".*\\bwhy\\s+\\d+(?:\\.\\d+)?%?.*")) {
+            toolsInvoked.add("calculateAttendanceTarget");
+            Map<String, Object> target = attendanceTools.calculateAttendanceTarget(75);
+            if (target.containsKey("error")) {
+                return new AgentResponse("Your attendance records are not yet synchronized for the current semester. Please check View Attendance.", toolsInvoked);
             }
-
-            double standing = (double) att.getOrDefault("currentStandingPercentage", 0.0);
-            double examPer = (double) att.getOrDefault("examEligibilityPercentage", 0.0);
-            int present = (int) att.getOrDefault("presentDays", 0);
-            int working = (int) att.getOrDefault("workingDaysConducted", 0);
-            boolean detention = (boolean) att.getOrDefault("isDetentionRisk", false);
-
-            StringBuilder sb = new StringBuilder();
-            sb.append("### Official SBTET Attendance Status\n\n");
-            sb.append(String.format("- **Current Standing Attendance:** `%.2f%%` (%d present / %d conducted days)\n", standing, present, working));
-            sb.append(String.format("- **Exam Eligibility:** `%.2f%%` (Threshold: 75.00%%)\n", examPer));
-            sb.append(detention
-                    ? "- **Status:** Below 75% Cutoff (Detention Risk)\n\n"
-                    : "- **Status:** Good Standing (Above 75% Cutoff)\n\n");
-            sb.append("You can ask: *'How many classes must I attend to reach 75%?'* for a detailed target calculation.");
-            return new AgentResponse(sb.toString(), toolsInvoked);
+            Object replyObj;
+            if (lower.contains("why")) {
+                replyObj = target.get("whyStandingAdvice");
+            } else if (lower.contains("leave") || lower.contains("miss") || lower.contains("skip") || lower.contains("bunk")) {
+                replyObj = target.get("leaveAdvice");
+            } else if (lower.contains("reach") || lower.contains("75") || lower.contains("need") || lower.contains("how many") || lower.contains("1.111")) {
+                replyObj = target.get("targetAdvice");
+            } else {
+                replyObj = target.get("statusSummary");
+            }
+            if (replyObj != null) {
+                return new AgentResponse(replyObj.toString(), toolsInvoked);
+            }
         }
 
         if (lower.contains("result") || lower.contains("mark") || lower.contains("cgpa") || lower.contains("backlog") || lower.contains("grade")) {
@@ -609,6 +659,9 @@ public class UniversalStudentAgent {
         String date = chunk.getOrDefault("date", "");
         if ("C24-Credits-Rule".equals(category)) {
             return "Per SBTET Circular (18-11-2026), earning all 120 out of 120 credits is mandatory for C-24 Diploma completion. There is no credit exception or exemption.";
+        }
+        if ("C21-Promotion-Rules".equals(category)) {
+            return "Per SBTET C-21 rules (Circular 04-07-2023), promotion needs 25 credits up to II Sem, 75 credits up to IV Sem, and 75% attendance (65% medical condonation).";
         }
         String cleaned = content
                 .replaceAll("(?i)\\[Official Summary:([^\\]]+)\\]", "$1")

@@ -52,8 +52,14 @@ public class AiChatService {
                 attachmentText = ragService.extractDocumentText(request.getBase64Attachment());
             }
 
+            List<Map<String, String>> effectiveHistory = turn.contextHistory();
+            if ((effectiveHistory == null || effectiveHistory.isEmpty())
+                    && request.getRecentMessages() != null && !request.getRecentMessages().isEmpty()) {
+                effectiveHistory = sanitizeRecentMessages(request.getRecentMessages());
+            }
+
             UniversalStudentAgent.AgentResponse agentRes = universalAgent.execute(
-                request.getMessage(), attachmentText, turn.contextHistory()
+                request.getMessage(), attachmentText, effectiveHistory
             );
             memoryService.saveAssistantReply(turn.conversation().getId(), agentRes.replyText());
 
@@ -89,8 +95,14 @@ public class AiChatService {
                         .name("meta")
                         .data(Map.of("conversationId", conversationId)));
 
+                List<Map<String, String>> effectiveHistory = contextHistory;
+                if ((effectiveHistory == null || effectiveHistory.isEmpty())
+                        && request.getRecentMessages() != null && !request.getRecentMessages().isEmpty()) {
+                    effectiveHistory = sanitizeRecentMessages(request.getRecentMessages());
+                }
+
                 UniversalStudentAgent.AgentResponse agentRes = universalAgent.execute(
-                    request.getMessage(), finalAttachmentText, contextHistory
+                    request.getMessage(), finalAttachmentText, effectiveHistory
                 );
                 String fullText = agentRes.replyText();
 
@@ -122,5 +134,22 @@ public class AiChatService {
                 SecurityContextHolder.clearContext();
             }
         });
+    }
+
+    private List<Map<String, String>> sanitizeRecentMessages(List<Map<String, String>> raw) {
+        java.util.List<Map<String, String>> clean = new java.util.ArrayList<>();
+        int start = Math.max(0, raw.size() - 6);
+        for (int i = start; i < raw.size(); i++) {
+            Map<String, String> item = raw.get(i);
+            if (item == null) continue;
+            String role = item.get("role");
+            String content = item.get("content");
+            if (content == null || content.isBlank()) continue;
+            clean.add(Map.of(
+                "role", "user".equalsIgnoreCase(role) ? "user" : "model",
+                "content", content.length() > 400 ? content.substring(0, 400) : content
+            ));
+        }
+        return clean;
     }
 }
