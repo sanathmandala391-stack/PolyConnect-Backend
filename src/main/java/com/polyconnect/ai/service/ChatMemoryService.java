@@ -45,12 +45,10 @@ public class ChatMemoryService {
     }
 
     /**
-     * Combines quota check, conversation lookup/create, history fetch (LIMIT 8), and user message persistence
-     * inside ONE single DB transaction to eliminate 5+ redundant remote DB round-trips per chat message.
+     * Checks and increments daily AI quota without storing any conversation session or messages.
      */
     @Transactional
-    public PreparedChatTurn prepareChatTurn(Long conversationId, Student student, String userMessage) {
-        // 1. Check & increment daily quota
+    public void checkAndIncrementQuota(Student student) {
         LocalDate today = LocalDate.now();
         AiUsageDaily usage = usageDailyRepository.findByStudentIdAndUsageDate(student.getId(), today)
                 .orElseGet(() -> new AiUsageDaily(student, today));
@@ -60,6 +58,16 @@ public class ChatMemoryService {
         }
         usage.incrementRequestCount();
         usageDailyRepository.save(usage);
+    }
+
+    /**
+     * Combines quota check, conversation lookup/create, history fetch (LIMIT 8), and user message persistence
+     * inside ONE single DB transaction to eliminate 5+ redundant remote DB round-trips per chat message.
+     */
+    @Transactional
+    public PreparedChatTurn prepareChatTurn(Long conversationId, Student student, String userMessage) {
+        // 1. Check & increment daily quota
+        checkAndIncrementQuota(student);
 
         // 2. Get or create conversation
         boolean isNewConversation = (conversationId == null);

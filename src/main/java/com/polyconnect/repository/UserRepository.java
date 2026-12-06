@@ -26,7 +26,9 @@ public interface UserRepository extends JpaRepository<User, Long> {
     Optional<User> findByIdWithOrg(@Param("id") Long id);
 
     boolean existsByUsername(String username);
+    boolean existsByUsernameIgnoreCase(String username);
     boolean existsByEmail(String email);
+    boolean existsByEmailIgnoreCase(String email);
     List<User> findByRoleAndStatusAndWhatsappOptInTrue(
             Role role,
             UserStatus status

@@ -15,6 +15,7 @@ import java.util.Optional;
 public interface StudentRepository extends JpaRepository<Student, Long> {
     Optional<Student> findByPin(String pin);
     boolean existsByPin(String pin);
+    boolean existsByPinIgnoreCase(String pin);
 
     // Multi-tenant scoped queries for HOD
     @Query("SELECT s FROM Student s LEFT JOIN FETCH s.college LEFT JOIN FETCH s.branch WHERE s.college.id = :collegeId AND s.branch.id = :branchId")

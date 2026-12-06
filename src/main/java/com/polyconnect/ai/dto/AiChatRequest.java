@@ -6,6 +6,7 @@ import java.util.Map;
 public class AiChatRequest {
     private String message;
     private Long conversationId;
+    private Boolean stateless;
     private String base64Attachment; // For academic doubts / problem image / PDF
     private List<Map<String, String>> recentMessages; // Client-side cached turns for follow-up continuity
 
@@ -21,6 +22,9 @@ public class AiChatRequest {
 
     public Long getConversationId() { return conversationId; }
     public void setConversationId(Long conversationId) { this.conversationId = conversationId; }
+
+    public Boolean getStateless() { return stateless; }
+    public void setStateless(Boolean stateless) { this.stateless = stateless; }
 
     public String getBase64Attachment() { return base64Attachment; }
     public void setBase64Attachment(String base64Attachment) { this.base64Attachment = base64Attachment; }

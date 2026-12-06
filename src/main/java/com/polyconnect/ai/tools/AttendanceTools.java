@@ -138,19 +138,19 @@ public class AttendanceTools {
         res.put("remainingWorkingDaysInSemester", remainingWorkingDays);
 
         res.put("statusSummary", String.format(
-            "Your SBTET exam attendance is %.2f%% (%d of %d semester days), while your current standing is %.2f%% (%d of %d conducted days).",
+            "Your exam attendance is %.2f%% (%d out of %d semester days). Right now, your attendance so far is %.2f%% (%d out of %d classes held).",
             examEligibilityPer, p, examsTotal, currentPer, p, w
         ));
         res.put("targetAdvice", additionalDaysSem == 0
-            ? String.format("You already reached %d%% (%d total present days out of %d at %.3f%%/day).", targetPercentage, requiredPresentSem, examsTotal, dailyGain)
-            : String.format("You need %d more present days (%d total out of %d) to reach %d%%, gaining +%.3f%% per day.", additionalDaysSem, requiredPresentSem, examsTotal, targetPercentage, dailyGain)
+            ? String.format("Great! You already reached %d%% (%d present days out of %d, +%.3f%% per day).", targetPercentage, requiredPresentSem, examsTotal, dailyGain)
+            : String.format("You need to attend %d more days (%d total out of %d) to reach %d%%. Each day adds +%.3f%%.", additionalDaysSem, requiredPresentSem, examsTotal, targetPercentage, dailyGain)
         );
         res.put("leaveAdvice", leavesRemainingSem == 0
-            ? String.format("You have 0 safe leaves left for %d%% because you already missed %d of the %d allowed absences in a %d-day semester.", targetPercentage, absent, maxLeavesInSemester, examsTotal)
-            : String.format("Out of %d allowed absences in a %d-day semester, you missed %d days, so you can safely take up to %d more leaves.", maxLeavesInSemester, examsTotal, absent, leavesRemainingSem)
+            ? String.format("You cannot take any more leave if you want %d%%. You already missed %d days out of %d allowed leaves in this %d-day semester.", targetPercentage, absent, maxLeavesInSemester, examsTotal)
+            : String.format("Out of %d allowed leaves in a %d-day semester, you missed %d days. You can still take up to %d days of leave safely.", maxLeavesInSemester, examsTotal, absent, leavesRemainingSem)
         );
         res.put("whyStandingAdvice", String.format(
-            "%.2f%% is your current standing because you attended %d of %d conducted days (%d absent). Your exam attendance out of %d days is %.2f%%.",
+            "Your attendance so far is %.2f%% because you went to %d out of %d classes held (%d missed). Out of all %d semester days, it is %.2f%%.",
             currentPer, p, w, absent, examsTotal, examEligibilityPer
         ));
 

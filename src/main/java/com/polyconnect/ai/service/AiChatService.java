@@ -43,14 +43,28 @@ public class AiChatService {
     public AiChatResponse processChat(AiChatRequest request) {
         try {
             Student student = StudentContext.getAuthenticatedStudent(studentRepository);
-            ChatMemoryService.PreparedChatTurn turn = memoryService.prepareChatTurn(
-                request.getConversationId(), student, request.getMessage()
-            );
+            boolean isStateless = Boolean.TRUE.equals(request.getStateless());
 
             String attachmentText = null;
             if (request.getBase64Attachment() != null && !request.getBase64Attachment().isBlank()) {
                 attachmentText = ragService.extractDocumentText(request.getBase64Attachment());
             }
+
+            if (isStateless) {
+                memoryService.checkAndIncrementQuota(student);
+                List<Map<String, String>> effectiveHistory =
+                        (request.getRecentMessages() != null && !request.getRecentMessages().isEmpty())
+                                ? sanitizeRecentMessages(request.getRecentMessages())
+                                : List.of();
+                UniversalStudentAgent.AgentResponse agentRes = universalAgent.execute(
+                        request.getMessage(), attachmentText, effectiveHistory
+                );
+                return new AiChatResponse(null, agentRes.replyText(), agentRes.toolsInvoked());
+            }
+
+            ChatMemoryService.PreparedChatTurn turn = memoryService.prepareChatTurn(
+                request.getConversationId(), student, request.getMessage()
+            );
 
             List<Map<String, String>> effectiveHistory = turn.contextHistory();
             if ((effectiveHistory == null || effectiveHistory.isEmpty())

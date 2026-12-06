@@ -580,7 +580,7 @@ public class UniversalStudentAgent {
             toolsInvoked.add("calculateAttendanceTarget");
             Map<String, Object> target = attendanceTools.calculateAttendanceTarget(75);
             if (target.containsKey("error")) {
-                return new AgentResponse("Your attendance records are not yet synchronized for the current semester. Please check View Attendance.", toolsInvoked);
+                return new AgentResponse("Your attendance details are not updated yet for this semester. Please open View Attendance to refresh them.", toolsInvoked);
             }
             Object replyObj;
             if (lower.contains("why")) {
@@ -604,18 +604,18 @@ public class UniversalStudentAgent {
             int backlogs = (int) res.getOrDefault("totalBacklogs", 0);
 
             return new AgentResponse(String.format(
-                "### Official Academic Results\n\n- **Student PIN:** `%s`\n- **Cumulative CGPA:** `%.2f`\n- **Active Backlogs:** `%d`\n- **Status:** %s\n\nFor subject-wise breakdown, open the Results Statement module.",
-                res.get("studentPin"), cgpa, backlogs, (backlogs == 0 ? "All Subjects Cleared" : "Has Active Backlogs")
+                "### Your Exam Results\n\n- **PIN:** `%s`\n- **Overall Score (CGPA):** `%.2f`\n- **Failed Subjects (Backlogs):** `%d`\n- **Status:** %s\n\nOpen the Results page to see marks for each subject.",
+                res.get("studentPin"), cgpa, backlogs, (backlogs == 0 ? "All subjects passed!" : "Some subjects still need to be cleared")
             ), toolsInvoked);
         }
 
         if (lower.contains("fee") || lower.contains("challan") || lower.contains("payment") || lower.contains("receipt")) {
             toolsInvoked.add("getMyFeeStatus");
             Map<String, Object> fee = feeTools.getMyFeeStatus();
-            return new AgentResponse("### Examination Fee Status\n\n" +
-                "- **Student PIN:** `" + fee.get("studentPin") + "`\n" +
+            return new AgentResponse("### Your Exam Fee Status\n\n" +
+                "- **PIN:** `" + fee.get("studentPin") + "`\n" +
                 "- **Semester:** `" + fee.get("semester") + "`\n" +
-                "- **Guidance:** " + fee.get("guidance"), toolsInvoked);
+                "- **Info:** " + fee.get("guidance"), toolsInvoked);
         }
 
         if (lower.contains("circular") || lower.contains("notice") || lower.contains("announcement")
@@ -658,10 +658,10 @@ public class UniversalStudentAgent {
         String content = chunk.getOrDefault("content", "");
         String date = chunk.getOrDefault("date", "");
         if ("C24-Credits-Rule".equals(category)) {
-            return "Per SBTET Circular (18-11-2026), earning all 120 out of 120 credits is mandatory for C-24 Diploma completion. There is no credit exception or exemption.";
+            return "SBTET Rule (18-11-2026): To pass the C-24 Diploma, you must finish all 120 out of 120 credits. No credits can be skipped or excused.";
         }
         if ("C21-Promotion-Rules".equals(category)) {
-            return "Per SBTET C-21 rules (Circular 04-07-2023), promotion needs 25 credits up to II Sem, 75 credits up to IV Sem, and 75% attendance (65% medical condonation).";
+            return "SBTET C-21 Rules (04-07-2023): To move to the next year, you need 25 credits up to 2nd Sem, 75 credits up to 4th Sem, and 75% attendance (65% with a medical letter).";
         }
         String cleaned = content
                 .replaceAll("(?i)\\[Official Summary:([^\\]]+)\\]", "$1")
