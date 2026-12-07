@@ -47,7 +47,7 @@ public class PasswordResetService {
             throw new IllegalArgumentException("User Pin Number and Registered Email are required.");
         }
         if (!emailService.isEmailConfigured()) {
-            throw new IllegalStateException("Email service is not configured. Please add MAIL_PASSWORD or BREVO_API_KEY in backend .env.");
+            throw new IllegalStateException("Email service is not configured. Please add MAIL_USERNAME and MAIL_PASSWORD (Gmail App Password) in backend .env.");
         }
 
         User user = userRepository.findByUsernameOrEmailWithOrg(id)

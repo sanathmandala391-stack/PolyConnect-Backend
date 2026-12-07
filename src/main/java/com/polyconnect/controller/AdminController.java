@@ -5,15 +5,13 @@ import com.polyconnect.repository.*;
 import com.polyconnect.security.CustomUserDetailsService;
 import com.polyconnect.security.TenantContext;
 import com.polyconnect.service.DashboardService;
+import com.polyconnect.service.EmailService;
+import com.polyconnect.service.EmailTemplateService;
 import com.polyconnect.service.HodApprovalService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.ResponseEntity;
-import org.springframework.mail.SimpleMailMessage;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
@@ -77,12 +75,8 @@ public class AdminController {
     private final StudentRepository studentRepository;
     private final HodRepository hodRepository;
     private final CustomUserDetailsService userDetailsService;
-
-    @Autowired(required = false)
-    private JavaMailSender mailSender;
-
-    @Value("${spring.mail.username:no-reply@polyconnect.edu.in}")
-    private String fromEmail;
+    private final EmailService emailService;
+    private final EmailTemplateService emailTemplateService;
 
     public AdminController(
             DashboardService dashboardService,
@@ -90,7 +84,9 @@ public class AdminController {
             UserRepository userRepository,
             StudentRepository studentRepository,
             HodRepository hodRepository,
-            CustomUserDetailsService userDetailsService
+            CustomUserDetailsService userDetailsService,
+            EmailService emailService,
+            EmailTemplateService emailTemplateService
     ) {
         this.dashboardService = dashboardService;
         this.hodApprovalService = hodApprovalService;
@@ -98,6 +94,8 @@ public class AdminController {
         this.studentRepository = studentRepository;
         this.hodRepository = hodRepository;
         this.userDetailsService = userDetailsService;
+        this.emailService = emailService;
+        this.emailTemplateService = emailTemplateService;
     }
 
     @GetMapping("/dashboard")
@@ -267,64 +265,61 @@ public class AdminController {
     }
 
     private void sendRevocationEmail(String toEmail, String name, AccessActionRequest req) {
-        if (mailSender == null) {
-            log.warn("JavaMailSender not configured; skipping revocation email");
+        if (!emailService.isEmailConfigured()) {
+            log.warn("Gmail SMTP not configured; skipping revocation email");
             return;
         }
-        try {
-            SimpleMailMessage mail = new SimpleMailMessage();
-            mail.setFrom(fromEmail);
-            mail.setTo(toEmail.trim());
-            mail.setSubject(" [URGENT] PolyConnect Portal Access Revoked - SBTET Disciplinary Notice");
-            mail.setText("Dear Student (" + name + "),\n\n"
-                    + "This is an official administrative notice from the State Board of Technical Education & Training (SBTET), Government of Telangana.\n\n"
-                    + "Your access privileges to the PolyConnect Student Portal have been REVOKED due to a disciplinary order.\n\n"
-                    + "--------------------------------------------------\n"
-                    + "Disciplinary Order Details:\n"
-                    + "• Student PIN: " + req.identifier() + "\n"
-                    + "• Violation Category: " + req.category() + "\n"
-                    + "• Enforcement Duration: " + req.duration() + "\n"
-                    + "• Disciplinary Reason: " + req.reason() + "\n"
-                    + "--------------------------------------------------\n\n"
-                    + "You are currently barred from logging into the portal, downloading hall tickets, and accessing examination services.\n\n"
-                    + "Please contact your Department HOD or College Principal immediately for inquiry proceedings.\n\n"
-                    + "Regards,\n"
-                    + "Controller of Examinations & Administration\n"
-                    + "State Board of Technical Education & Training (SBTET), Telangana");
-            mailSender.send(mail);
-            log.info("Disciplinary Revocation Email sent to {}", toEmail);
-        } catch (Exception e) {
-            log.error("Failed to send revocation email to {}: {}", toEmail, e.getMessage());
+        String subject = "[URGENT] PolyConnect Portal Access Revoked - SBTET Disciplinary Notice";
+        String textBody = "Dear Student (" + name + "),\n\n"
+                + "This is an official administrative notice from the State Board of Technical Education & Training (SBTET), Government of Telangana.\n\n"
+                + "Your access privileges to the PolyConnect Student Portal have been REVOKED due to a disciplinary order.\n\n"
+                + "--------------------------------------------------\n"
+                + "Disciplinary Order Details:\n"
+                + "• Student PIN: " + req.identifier() + "\n"
+                + "• Violation Category: " + req.category() + "\n"
+                + "• Enforcement Duration: " + req.duration() + "\n"
+                + "• Disciplinary Reason: " + req.reason() + "\n"
+                + "--------------------------------------------------\n\n"
+                + "You are currently barred from logging into the portal, downloading hall tickets, and accessing examination services.\n\n"
+                + "Please contact your Department HOD or College Principal immediately for inquiry proceedings.\n\n"
+                + "Regards,\n"
+                + "Controller of Examinations & Administration\n"
+                + "State Board of Technical Education & Training (SBTET), Telangana";
+        String htmlBody = emailTemplateService.renderRevocationEmailHtml(
+                name, req.identifier(), req.category(), req.duration(), req.reason()
+        );
+        boolean queued = emailService.sendEmail(toEmail.trim(), subject, textBody, htmlBody, "ADMIN_NOTICE");
+        if (!queued) {
+            log.warn("Could not enqueue disciplinary revocation email for identifier={}", req.identifier());
         }
     }
 
     private void sendRestorationEmail(String toEmail, String name, AccessActionRequest req) {
-        if (mailSender == null) {
-            log.warn("JavaMailSender not configured; skipping restoration email");
+        if (!emailService.isEmailConfigured()) {
+            log.warn("Gmail SMTP not configured; skipping restoration email");
             return;
         }
-        try {
-            SimpleMailMessage mail = new SimpleMailMessage();
-            mail.setFrom(fromEmail);
-            mail.setTo(toEmail.trim());
-            mail.setSubject(" [APPROVED] PolyConnect Portal Access Restored - You Can Now Access Your Account");
-            mail.setText("Dear Student (" + name + "),\n\n"
-                    + "This is an official administrative notice from the State Board of Technical Education & Training (SBTET), Government of Telangana.\n\n"
-                    + "Your access privileges to the PolyConnect Student Portal have been successfully RESTORED by the State Board Administrator.\n\n"
-                    + "--------------------------------------------------\n"
-                    + "Re-instatement Details:\n"
-                    + "• Student PIN: " + req.identifier() + "\n"
-                    + "• Privilege Status: ACTIVE / AUTHORIZED\n"
-                    + "• Clearance Remarks: " + (req.reason() != null && !req.reason().isBlank() ? req.reason() : "Formal inquiry resolved and clearance issued.") + "\n"
-                    + "--------------------------------------------------\n\n"
-                    + "You can now log into your account, download hall tickets, and access all student services normally.\n\n"
-                    + "Regards,\n"
-                    + "Controller of Examinations & Administration\n"
-                    + "State Board of Technical Education & Training (SBTET), Telangana");
-            mailSender.send(mail);
-            log.info("Access Restored Email sent to {}", toEmail);
-        } catch (Exception e) {
-            log.error("Failed to send restore email to {}: {}", toEmail, e.getMessage());
+        String remarks = (req.reason() != null && !req.reason().isBlank())
+                ? req.reason()
+                : "Formal inquiry resolved and clearance issued.";
+        String subject = "[APPROVED] PolyConnect Portal Access Restored - You Can Now Access Your Account";
+        String textBody = "Dear Student (" + name + "),\n\n"
+                + "This is an official administrative notice from the State Board of Technical Education & Training (SBTET), Government of Telangana.\n\n"
+                + "Your access privileges to the PolyConnect Student Portal have been successfully RESTORED by the State Board Administrator.\n\n"
+                + "--------------------------------------------------\n"
+                + "Re-instatement Details:\n"
+                + "• Student PIN: " + req.identifier() + "\n"
+                + "• Privilege Status: ACTIVE / AUTHORIZED\n"
+                + "• Clearance Remarks: " + remarks + "\n"
+                + "--------------------------------------------------\n\n"
+                + "You can now log into your account, download hall tickets, and access all student services normally.\n\n"
+                + "Regards,\n"
+                + "Controller of Examinations & Administration\n"
+                + "State Board of Technical Education & Training (SBTET), Telangana";
+        String htmlBody = emailTemplateService.renderRestorationEmailHtml(name, req.identifier(), remarks);
+        boolean queued = emailService.sendEmail(toEmail.trim(), subject, textBody, htmlBody, "ADMIN_NOTICE");
+        if (!queued) {
+            log.warn("Could not enqueue access restoration email for identifier={}", req.identifier());
         }
     }
 }

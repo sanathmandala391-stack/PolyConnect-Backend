@@ -23,7 +23,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Executor;
-import java.util.concurrent.Executors;
 
 /**
  * Handles student certificate / bonafide applications, automatic department HOD routing,
@@ -56,11 +55,7 @@ public class CertificateApplicationService {
             userRepository,
             notificationService,
             emailService,
-            Executors.newFixedThreadPool(2, r -> {
-                Thread t = new Thread(r, "cert-mail-worker");
-                t.setDaemon(true);
-                return t;
-            })
+            Runnable::run
         );
     }
 

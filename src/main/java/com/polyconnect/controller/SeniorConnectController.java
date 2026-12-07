@@ -8,8 +8,10 @@ import com.polyconnect.repository.ChatRoomRepository;
 import com.polyconnect.repository.UserRepository;
 import com.polyconnect.security.TenantContext;
 import com.polyconnect.service.EmailService;
+import com.polyconnect.service.EmailTemplateService;
 import com.polyconnect.service.NotificationService;
 import com.polyconnect.service.SeniorConnectService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -25,7 +27,25 @@ public class SeniorConnectController {
     private final UserRepository userRepository;
     private final ChatRoomRepository chatRoomRepository;
     private final EmailService emailService;
+    private final EmailTemplateService emailTemplateService;
     private final NotificationService notificationService;
+
+    @Autowired
+    public SeniorConnectController(
+        SeniorConnectService seniorConnectService,
+        UserRepository userRepository,
+        ChatRoomRepository chatRoomRepository,
+        EmailService emailService,
+        EmailTemplateService emailTemplateService,
+        NotificationService notificationService
+    ) {
+        this.seniorConnectService = seniorConnectService;
+        this.userRepository = userRepository;
+        this.chatRoomRepository = chatRoomRepository;
+        this.emailService = emailService;
+        this.emailTemplateService = emailTemplateService;
+        this.notificationService = notificationService;
+    }
 
     public SeniorConnectController(
         SeniorConnectService seniorConnectService,
@@ -34,11 +54,14 @@ public class SeniorConnectController {
         EmailService emailService,
         NotificationService notificationService
     ) {
-        this.seniorConnectService = seniorConnectService;
-        this.userRepository = userRepository;
-        this.chatRoomRepository = chatRoomRepository;
-        this.emailService = emailService;
-        this.notificationService = notificationService;
+        this(
+            seniorConnectService,
+            userRepository,
+            chatRoomRepository,
+            emailService,
+            new EmailTemplateService(),
+            notificationService
+        );
     }
 
     @GetMapping("/mentors")
@@ -181,7 +204,7 @@ public class SeniorConnectController {
         boolean emailSent = false;
         if (recipientEmail != null && !recipientEmail.isBlank() && recipientEmail.contains("@")) {
             String html = buildGovAlertHtml(subject, textBody);
-            emailSent = emailService.sendEmail(recipientEmail, subject, textBody, html);
+            emailSent = emailService.sendEmail(recipientEmail, subject, textBody, html, "SENIOR_MENTOR_ALERT");
         }
 
         boolean notificationSaved = false;
@@ -201,11 +224,11 @@ public class SeniorConnectController {
         String notice = "";
         if (!emailSent) {
             if (!emailConfigured) {
-                notice = "In-app portal alert saved, but email could not be sent because MAIL_USERNAME/MAIL_PASSWORD or BREVO_API_KEY is not configured in backend .env.";
+                notice = "In-app portal alert saved, but email could not be sent because MAIL_USERNAME and MAIL_PASSWORD are not configured in backend .env.";
             } else if (recipientEmail == null || recipientEmail.isBlank() || !recipientEmail.contains("@")) {
                 notice = "In-app portal alert saved, but recipient does not have a valid registered email address.";
             } else {
-                notice = "In-app portal alert saved, but SMTP/API mail delivery failed. Check backend mail credentials/logs.";
+                notice = "In-app portal alert saved, but Gmail SMTP delivery failed to enqueue. Check backend logs.";
             }
         }
 
@@ -220,12 +243,6 @@ public class SeniorConnectController {
     }
 
     private String buildGovAlertHtml(String subject, String textBody) {
-        String safeBody = textBody != null ? textBody.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br/>") : "";
-        return "<div style='font-family:Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #bce8f1;'>"
-            + "<div style='background:#0b3c5d;color:#ffffff;padding:12px 16px;font-weight:bold;font-size:14px;'>"
-            + "SBTET Telangana — PolyConnect Senior Connect</div>"
-            + "<div style='padding:16px;font-size:13px;color:#2c3e50;line-height:1.5;'>"
-            + "<p style='margin:0 0 10px 0;font-weight:bold;color:#0b3c5d;'>" + subject + "</p>"
-            + "<div>" + safeBody + "</div></div></div>";
+        return emailTemplateService.renderGeneralNotificationHtml(subject, textBody);
     }
 }

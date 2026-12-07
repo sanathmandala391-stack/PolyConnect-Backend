@@ -1,161 +1,132 @@
 package com.polyconnect.service;
 
-import jakarta.mail.internet.MimeMessage;
+import com.polyconnect.entity.EmailOutbox;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
-import org.springframework.mail.SimpleMailMessage;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.mail.javamail.MimeMessageHelper;
+import org.springframework.core.task.TaskRejectedException;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestTemplate;
 
-import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+/**
+ * Unified outbound email facade backed by high-speed asynchronous Gmail SMTP,
+ * persistent database outbox (email_outbox), and bounded executor dispatch.
+ */
 @Service
 public class EmailService {
 
     private static final Logger log = LoggerFactory.getLogger(EmailService.class);
+    private static final Pattern EMAIL_PATTERN =
+        Pattern.compile("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
+    private static final Pattern OTP_LINE_PATTERN =
+        Pattern.compile("Your OTP\\s*:\\s*(\\d{4,10})");
+    private static final Pattern NAME_LINE_PATTERN =
+        Pattern.compile("Name\\s*:\\s*(.+)");
+    private static final Pattern PIN_LINE_PATTERN =
+        Pattern.compile("PIN / User ID\\s*:\\s*(.+)");
 
-    private final JavaMailSender mailSender;
-    private final RestTemplate restTemplate;
-
-    @Value("${spring.mail.username:}")
-    private String mailUsername;
-
-    @Value("${spring.mail.password:}")
-    private String mailPassword;
-
-    @Value("${polyconnect.mail.from:sanathmandala391@gmail.com}")
-    private String defaultFromEmail;
-
-    @Value("${polyconnect.mail.brevo-api-key:${BREVO_API_KEY:}}")
-    private String brevoApiKey;
-
-    @Value("${polyconnect.mail.resend-api-key:${RESEND_API_KEY:}}")
-    private String resendApiKey;
+    private final SmtpEmailSenderService smtpEmailSenderService;
+    private final EmailOutboxService emailOutboxService;
+    private final EmailOutboxWorker emailOutboxWorker;
+    private final EmailTemplateService emailTemplateService;
 
     public EmailService(
-            @Autowired(required = false) JavaMailSender mailSender,
-            RestTemplate restTemplate
+        SmtpEmailSenderService smtpEmailSenderService,
+        EmailOutboxService emailOutboxService,
+        EmailOutboxWorker emailOutboxWorker,
+        EmailTemplateService emailTemplateService
     ) {
-        this.mailSender = mailSender;
-        this.restTemplate = restTemplate;
+        this.smtpEmailSenderService = smtpEmailSenderService;
+        this.emailOutboxService = emailOutboxService;
+        this.emailOutboxWorker = emailOutboxWorker;
+        this.emailTemplateService = emailTemplateService;
     }
 
     public boolean isEmailConfigured() {
-        boolean hasBrevo = brevoApiKey != null && !brevoApiKey.isBlank();
-        boolean hasResend = resendApiKey != null && !resendApiKey.isBlank();
-        boolean hasSmtp = mailSender != null
-                && mailUsername != null && !mailUsername.isBlank()
-                && mailPassword != null && !mailPassword.isBlank();
-        return hasBrevo || hasResend || hasSmtp;
+        return smtpEmailSenderService.isConfigured();
     }
 
-    private String resolveFromEmail() {
-        if (mailUsername != null && !mailUsername.isBlank() && mailUsername.contains("@")) {
-            return mailUsername.trim();
-        }
-        if (defaultFromEmail != null && !defaultFromEmail.isBlank()) {
-            return defaultFromEmail.trim();
-        }
-        return "sanathmandala391@gmail.com";
-    }
-
+    /**
+     * Queues a plain-text email with an auto-generated branded HTML alternative.
+     */
     public boolean sendEmail(String to, String subject, String content) {
-        return sendEmail(to, subject, content, null);
+        String resolvedType = inferEmailType(subject, null);
+        String htmlContent = buildHtmlForPlainText(subject, content);
+        return sendEmail(to, subject, content, htmlContent, resolvedType);
     }
 
+    /**
+     * Queues a dual plain-text + HTML email into the persistent outbox and dispatches async via Gmail SMTP.
+     */
     public boolean sendEmail(String to, String subject, String textContent, String htmlContent) {
-        if (to == null || to.trim().isEmpty() || !to.contains("@")) {
-            log.warn("Invalid email address: {}", to);
+        return sendEmail(to, subject, textContent, htmlContent, inferEmailType(subject, htmlContent));
+    }
+
+    /**
+     * Persists the outbound email job to email_outbox and dispatches asynchronously
+     * on the bounded emailExecutor so HTTP request threads never block on SMTP sockets.
+     */
+    public boolean sendEmail(String to, String subject, String textContent, String htmlContent, String emailType) {
+        String normalizedTo = to != null ? to.trim() : "";
+        if (normalizedTo.isEmpty() || !EMAIL_PATTERN.matcher(normalizedTo).matches()) {
+            log.warn("Rejected outbound email enqueue due to invalid recipient address.");
+            return false;
+        }
+        if (!isEmailConfigured()) {
+            log.warn(
+                "Gmail SMTP not configured (MAIL_USERNAME / MAIL_PASSWORD). Skipping email enqueue for type={}.",
+                emailType
+            );
             return false;
         }
 
-        String recipient = to.trim();
-        String senderEmail = resolveFromEmail();
+        String safeText = (textContent != null && !textContent.isBlank()) ? textContent : subject;
+        String safeHtml = (htmlContent != null && !htmlContent.isBlank())
+            ? htmlContent
+            : emailTemplateService.renderGeneralNotificationHtml(subject, safeText);
 
-        // 1. Try Brevo HTTP API (Port 443 - Never blocked on Render)
-        if (brevoApiKey != null && !brevoApiKey.isBlank()) {
-            try {
-                HttpHeaders headers = new HttpHeaders();
-                headers.setContentType(MediaType.APPLICATION_JSON);
-                headers.set("api-key", brevoApiKey.trim());
-
-                Map<String, Object> payload = new HashMap<>();
-                payload.put("sender", Map.of("email", senderEmail, "name", "PolyConnect SBTET"));
-                payload.put("to", List.of(Map.of("email", recipient)));
-                payload.put("subject", subject);
-                if (textContent != null) payload.put("textContent", textContent);
-                if (htmlContent != null && !htmlContent.isBlank()) payload.put("htmlContent", htmlContent);
-
-                HttpEntity<Map<String, Object>> request = new HttpEntity<>(payload, headers);
-                restTemplate.postForEntity("https://api.brevo.com/v3/smtp/email", request, String.class);
-                log.info("Successfully sent email to {} via Brevo API", recipient);
-                return true;
-            } catch (Exception e) {
-                log.warn("Brevo API send failed for {}: {}. Falling back...", recipient, e.getMessage());
-            }
-        }
-
-        // 2. Try Resend HTTP API (Port 443)
-        if (resendApiKey != null && !resendApiKey.isBlank()) {
-            try {
-                HttpHeaders headers = new HttpHeaders();
-                headers.setContentType(MediaType.APPLICATION_JSON);
-                headers.setBearerAuth(resendApiKey.trim());
-
-                Map<String, Object> payload = new HashMap<>();
-                payload.put("from", "PolyConnect <onboarding@resend.dev>");
-                payload.put("to", List.of(recipient));
-                payload.put("subject", subject);
-                if (textContent != null) payload.put("text", textContent);
-                if (htmlContent != null && !htmlContent.isBlank()) payload.put("html", htmlContent);
-
-                HttpEntity<Map<String, Object>> request = new HttpEntity<>(payload, headers);
-                restTemplate.postForEntity("https://api.resend.com/emails", request, String.class);
-                log.info("Successfully sent email to {} via Resend API", recipient);
-                return true;
-            } catch (Exception e) {
-                log.warn("Resend API send failed for {}: {}. Falling back...", recipient, e.getMessage());
-            }
-        }
-
-        // 3. Fallback to JavaMailSender (SMTP with SSL Port 465)
-        if (mailSender == null || mailUsername == null || mailUsername.isBlank() || mailPassword == null || mailPassword.isBlank()) {
-            log.warn("Email NOT sent to {}: configure BREVO_API_KEY, RESEND_API_KEY, or MAIL_USERNAME + MAIL_PASSWORD in backend .env / environment variables.", recipient);
+        EmailOutbox savedJob;
+        try {
+            savedJob = emailOutboxService.enqueueEmail(normalizedTo, subject, safeText, safeHtml, emailType);
+        } catch (Exception ex) {
+            log.error("Failed to persist outbound email job in email_outbox: {}", ex.getMessage());
             return false;
         }
 
         try {
-            if (htmlContent != null && !htmlContent.isBlank()) {
-                MimeMessage mimeMessage = mailSender.createMimeMessage();
-                MimeMessageHelper helper = new MimeMessageHelper(mimeMessage, true, StandardCharsets.UTF_8.name());
-                helper.setFrom(senderEmail, "PolyConnect SBTET");
-                helper.setTo(recipient);
-                helper.setSubject(subject);
-                helper.setText(textContent != null ? textContent : "", htmlContent);
-                mailSender.send(mimeMessage);
-            } else {
-                SimpleMailMessage message = new SimpleMailMessage();
-                message.setFrom(senderEmail);
-                message.setTo(recipient);
-                message.setSubject(subject);
-                message.setText(textContent != null ? textContent : "");
-                mailSender.send(message);
-            }
-            log.info("Successfully sent email notification to {} via SMTP", recipient);
-            return true;
-        } catch (Exception e) {
-            log.error("Failed to send email to {} via SMTP: {}", recipient, e.getMessage());
-            return false;
+            emailOutboxWorker.dispatchAsync(savedJob.getId());
+        } catch (TaskRejectedException ex) {
+            log.warn(
+                "Async emailExecutor queue saturated; jobId={} remains PENDING in email_outbox for retry worker.",
+                savedJob.getId()
+            );
         }
+        return true;
+    }
+
+    private String buildHtmlForPlainText(String subject, String content) {
+        if (content != null && subject != null && subject.contains("Password Reset OTP")) {
+            Matcher otpMatcher = OTP_LINE_PATTERN.matcher(content);
+            if (otpMatcher.find()) {
+                String otp = otpMatcher.group(1);
+                Matcher nameMatcher = NAME_LINE_PATTERN.matcher(content);
+                Matcher pinMatcher = PIN_LINE_PATTERN.matcher(content);
+                String name = nameMatcher.find() ? nameMatcher.group(1).trim() : "PolyConnect User";
+                String pin = pinMatcher.find() ? pinMatcher.group(1).trim() : "-";
+                return emailTemplateService.renderOtpEmailHtml(name, pin, otp, 10);
+            }
+        }
+        return emailTemplateService.renderGeneralNotificationHtml(subject, content);
+    }
+
+    private String inferEmailType(String subject, String htmlContent) {
+        String s = subject != null ? subject.toLowerCase() : "";
+        if (s.contains("otp") || s.contains("password reset")) return "OTP_RESET";
+        if (s.contains("result")) return "RESULT_ALERT";
+        if (s.contains("certificate") || s.contains("bonafide")) return "CERTIFICATE_UPDATE";
+        if (s.contains("senior connect") || s.contains("mentor")) return "SENIOR_MENTOR_ALERT";
+        if (s.contains("revoked") || s.contains("restored") || s.contains("suspended")) return "ADMIN_NOTICE";
+        return (htmlContent != null && !htmlContent.isBlank()) ? "HTML_NOTIFICATION" : "GENERAL";
     }
 }
