@@ -14,12 +14,12 @@ spring:
   # [START] LOCALHOST DATABASE (MySQL Workbench - Active Now)
   # Note: Comment this block and uncomment PRODUCTION block if not using
   # Render Environment Variables (SPRING_DATASOURCE_URL / DB_HOST / DB_USER).
-#  # ==========================================================================
-  datasource:
-    url: ${SPRING_DATASOURCE_URL:${DB_URL:jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:defaultdb}?sslMode=${DB_SSL_MODE:PREFERRED}&allowPublicKeyRetrieval=${DB_ALLOW_PUBLIC_KEY_RETRIEVAL:true}&enabledTLSProtocols=TLSv1.2,TLSv1.3&serverTimezone=UTC&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048&useServerPrepStmts=true&rewriteBatchedStatements=true&tcpKeepAlive=true}}
-    username: ${DB_USER:root}
-    password: ${DB_PASSWORD:Jzv2s1YzhUaP5Nfx}
-    driver-class-name: com.mysql.cj.jdbc.Driver
+##  # ==========================================================================
+#  datasource:
+#    url: ${SPRING_DATASOURCE_URL:${DB_URL:jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:defaultdb}?sslMode=${DB_SSL_MODE:PREFERRED}&allowPublicKeyRetrieval=${DB_ALLOW_PUBLIC_KEY_RETRIEVAL:true}&enabledTLSProtocols=TLSv1.2,TLSv1.3&serverTimezone=UTC&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048&useServerPrepStmts=true&rewriteBatchedStatements=true&tcpKeepAlive=true}}
+#    username: ${DB_USER:root}
+#    password: ${DB_PASSWORD:Jzv2s1YzhUaP5Nfx}
+#    driver-class-name: com.mysql.cj.jdbc.Driver
   # ==========================================================================
   # [END] LOCALHOST DATABASE
   # ==========================================================================
@@ -29,12 +29,12 @@ spring:
   # Uncomment this block (and comment LOCALHOST block above) for Production
   # if not overriding DB_HOST / DB_PORT / DB_USER via Render Environment Vars.
   # ==========================================================================
-#  datasource:
-#    url: ${SPRING_DATASOURCE_URL:${DB_URL:jdbc:mysql://${DB_HOST:gateway01.ap-southeast-1.prod.aws.tidbcloud.com}:${DB_PORT:4000}/${DB_NAME:defaultdb}?sslMode=${DB_SSL_MODE:VERIFY_IDENTITY}&allowPublicKeyRetrieval=${DB_ALLOW_PUBLIC_KEY_RETRIEVAL:false}&enabledTLSProtocols=TLSv1.2,TLSv1.3&serverTimezone=UTC&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048&useServerPrepStmts=true&rewriteBatchedStatements=true&tcpKeepAlive=true}}
-#    username: ${DB_USER:ggqtWGnBNrw2Ea9.root}
-#    password: ${DB_PASSWORD:}
-#    driver-class-name: com.mysql.cj.jdbc.Driver
-  # ==========================================================================
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:${DB_URL:jdbc:mysql://${DB_HOST:gateway01.ap-southeast-1.prod.aws.tidbcloud.com}:${DB_PORT:4000}/${DB_NAME:defaultdb}?sslMode=${DB_SSL_MODE:VERIFY_IDENTITY}&allowPublicKeyRetrieval=${DB_ALLOW_PUBLIC_KEY_RETRIEVAL:false}&enabledTLSProtocols=TLSv1.2,TLSv1.3&serverTimezone=UTC&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048&useServerPrepStmts=true&rewriteBatchedStatements=true&tcpKeepAlive=true}}
+    username: ${DB_USER:ggqtWGnBNrw2Ea9.root}
+    password: ${DB_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+#   ==========================================================================
   # [END] PRODUCTION DATABASE (Render + TiDB Cloud)
   # ==========================================================================
 
