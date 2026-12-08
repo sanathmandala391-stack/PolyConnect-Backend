@@ -100,4 +100,7 @@ public interface StudentRepository extends JpaRepository<Student, Long> {
 
     @Query("SELECT s FROM Student s LEFT JOIN FETCH s.college LEFT JOIN FETCH s.branch ORDER BY s.id DESC")
     List<Student> findAllWithOrg(Pageable pageable);
+
+    @Query("SELECT s FROM Student s LEFT JOIN FETCH s.college LEFT JOIN FETCH s.branch WHERE s.status = com.polyconnect.entity.UserStatus.APPROVED")
+    List<Student> findAllApprovedWithOrg();
 }

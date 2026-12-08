@@ -1,0 +1,24 @@
+name: Render Keep-Alive Ping
+
+on:
+  schedule:
+    # GitHub Actions minimum interval is 5 minutes; keeps Render warm even when no frontend tab is open.
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping PolyConnect Backend
+        env:
+          RENDER_BACKEND_URL: ${{ secrets.RENDER_BACKEND_URL }}
+        run: |
+          if [ -z "$RENDER_BACKEND_URL" ]; then
+            echo "RENDER_BACKEND_URL secret is not set; skipping."
+            exit 0
+          fi
+          BASE_URL="${RENDER_BACKEND_URL%/}"
+          BASE_URL="${BASE_URL%/api}"
+          curl --fail --silent --show-error --max-time 60 "${BASE_URL}/api/ping"
+          echo ""

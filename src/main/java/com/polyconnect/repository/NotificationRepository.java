@@ -12,7 +12,9 @@ import java.util.List;
 public interface NotificationRepository extends JpaRepository<Notification, Long> {
     List<Notification> findByUserIdOrderByCreatedAtDesc(Long userId);
     List<Notification> findByUserIdOrderByCreatedAtDesc(Long userId, Pageable pageable);
+    List<Notification> findByUserIdAndCategoryOrderByCreatedAtDesc(Long userId, String category, Pageable pageable);
     List<Notification> findByUserIdAndReadFalseOrderByCreatedAtDesc(Long userId);
     long countByUserIdAndReadFalse(Long userId);
     boolean existsByUserIdAndTypeAndCreatedAtAfter(Long userId, String type, LocalDateTime after);
+    boolean existsByUserIdAndDedupKey(Long userId, String dedupKey);
 }

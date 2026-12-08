@@ -1,7 +1,5 @@
 package com.polyconnect.service;
 
-
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.polyconnect.config.CacheConfig;
 import com.polyconnect.entity.CollegeCourse;
@@ -29,8 +27,8 @@ public class CourseService {
     private final CollegeCourseRepository collegeCourseRepository;
 
     public CourseService(SbtetClient sbtetClient,
-                         CourseRepository courseRepository,
-                         CollegeCourseRepository collegeCourseRepository) {
+            CourseRepository courseRepository,
+            CollegeCourseRepository collegeCourseRepository) {
         this.sbtetClient = sbtetClient;
         this.courseRepository = courseRepository;
         this.collegeCourseRepository = collegeCourseRepository;
@@ -44,30 +42,31 @@ public class CourseService {
     /**
      * Pulls the master branch/course list from SBTET and upserts it into MySQL.
      */
-//    @Transactional
-//    public int syncCourses() {
-//        JsonNode table = sbtetClient.getAllCourses();
-//        int count = 0;
-//
-//        if (table.isArray()) {
-//            for (JsonNode node : table) {
-//                int courseId = node.path("courseid").asInt();
-//                Course course = courseRepository.findById(courseId).orElse(new Course());
-//                course.setCourseId(courseId);
-//                course.setBranchCode(node.path("BranchCode").asText(""));
-//                course.setBranchName(node.path("BranchName").asText(""));
-//                course.setCourseName(node.path("course_name").asText(""));
-//                course.setActive(node.path("IsActive").asBoolean(true));
-//                courseRepository.save(course);
-//                count++;
-//            }
-//        }
-//
-//        log.info("Synced {} courses/branches from SBTET.", count);
-//        return count;
-//    }
+    // @Transactional
+    // public int syncCourses() {
+    // JsonNode table = sbtetClient.getAllCourses();
+    // int count = 0;
+    //
+    // if (table.isArray()) {
+    // for (JsonNode node : table) {
+    // int courseId = node.path("courseid").asInt();
+    // Course course = courseRepository.findById(courseId).orElse(new Course());
+    // course.setCourseId(courseId);
+    // course.setBranchCode(node.path("BranchCode").asText(""));
+    // course.setBranchName(node.path("BranchName").asText(""));
+    // course.setCourseName(node.path("course_name").asText(""));
+    // course.setActive(node.path("IsActive").asBoolean(true));
+    // courseRepository.save(course);
+    // count++;
+    // }
+    // }
+    //
+    // log.info("Synced {} courses/branches from SBTET.", count);
+    // return count;
+    // }
 
-    @CacheEvict(cacheNames = {CacheConfig.COURSES_CACHE, CacheConfig.COLLEGE_COURSES_CACHE, CacheConfig.SBTET_DISCOVERY_CACHE}, allEntries = true)
+    @CacheEvict(cacheNames = { CacheConfig.COURSES_CACHE, CacheConfig.COLLEGE_COURSES_CACHE,
+            CacheConfig.SBTET_DISCOVERY_CACHE }, allEntries = true)
     @Transactional
     public int syncCourses() {
         JsonNode response = sbtetClient.getAllCourses();
@@ -94,7 +93,8 @@ public class CourseService {
         if (table.isArray()) {
             for (JsonNode node : table) {
                 int courseId = node.path("courseid").asInt(0);
-                if (courseId == 0) continue; // Skip empty nodes
+                if (courseId == 0)
+                    continue; // Skip empty nodes
 
                 Course course = courseRepository.findById(courseId).orElse(new Course());
                 course.setCourseId(courseId);
@@ -117,53 +117,54 @@ public class CourseService {
      * from SBTET for the CURRENT academic year and replaces the stored rows for
      * that branch+year. Call syncCourses() first so the branch list is populated.
      */
-//    @Transactional
-//    public int syncCollegeWiseCourses() {
-//        String academicYear = sbtetClient.getCurrentAcademicYear(); // e.g. "2026-27"
-//        List<Course> allCourses = courseRepository.findAll();
-//        int totalRows = 0;
-//
-//        for (Course course : allCourses) {
-//            String branchCode = course.getBranchCode();
-//            try {
-//                JsonNode table = sbtetClient.getCollegeWiseCourses(branchCode);
-//
-//                // Replace this branch+year's rows cleanly (SBTET occasionally returns
-//                // duplicate rows for the same college — dedupe happens naturally since
-//                // we wipe and re-insert every sync rather than trying to diff).
-//                collegeCourseRepository.deleteByBranchCodeAndAcademicYear(branchCode, academicYear);
-//
-//                if (table.isArray()) {
-//                    java.util.Set<String> seenCollegeCodes = new java.util.HashSet<>();
-//                    for (JsonNode node : table) {
-//                        String collegeCode = node.path("CollegeCode").asText("");
-//                        // Skip exact duplicate (CollegeCode, BranchCode) pairs — SBTET's
-//                        // own API sometimes returns the same college twice for a branch.
-//                        if (!seenCollegeCodes.add(collegeCode)) continue;
-//
-//                        CollegeCourse cc = new CollegeCourse();
-//                        cc.setCollegeCode(collegeCode);
-//                        cc.setCollegeName(node.path("CollegeName").asText(""));
-//                        cc.setBranchCode(node.path("BranchCode").asText(branchCode));
-//                        cc.setCourseName(node.path("CourseName").asText(""));
-//                        cc.setIntake(node.path("Intake").asInt(0));
-//                        cc.setAcademicYear(academicYear);
-//                        collegeCourseRepository.save(cc);
-//                        totalRows++;
-//                    }
-//                }
-//            } catch (Exception ex) {
-//                // Don't let one branch's failure abort the whole sync — SBTET's API
-//                // can be flaky per-endpoint; log and continue with the rest.
-//                log.warn("Failed to sync college-wise courses for branch {}: {}", branchCode, ex.getMessage());
-//            }
-//        }
-//
-//        log.info("Synced {} college-course rows across {} branches for AY {}.", totalRows, allCourses.size(), academicYear);
-//        return totalRows;
-//    }
-
-
+    // @Transactional
+    // public int syncCollegeWiseCourses() {
+    // String academicYear = sbtetClient.getCurrentAcademicYear(); // e.g. "2026-27"
+    // List<Course> allCourses = courseRepository.findAll();
+    // int totalRows = 0;
+    //
+    // for (Course course : allCourses) {
+    // String branchCode = course.getBranchCode();
+    // try {
+    // JsonNode table = sbtetClient.getCollegeWiseCourses(branchCode);
+    //
+    // // Replace this branch+year's rows cleanly (SBTET occasionally returns
+    // // duplicate rows for the same college — dedupe happens naturally since
+    // // we wipe and re-insert every sync rather than trying to diff).
+    // collegeCourseRepository.deleteByBranchCodeAndAcademicYear(branchCode,
+    // academicYear);
+    //
+    // if (table.isArray()) {
+    // java.util.Set<String> seenCollegeCodes = new java.util.HashSet<>();
+    // for (JsonNode node : table) {
+    // String collegeCode = node.path("CollegeCode").asText("");
+    // // Skip exact duplicate (CollegeCode, BranchCode) pairs — SBTET's
+    // // own API sometimes returns the same college twice for a branch.
+    // if (!seenCollegeCodes.add(collegeCode)) continue;
+    //
+    // CollegeCourse cc = new CollegeCourse();
+    // cc.setCollegeCode(collegeCode);
+    // cc.setCollegeName(node.path("CollegeName").asText(""));
+    // cc.setBranchCode(node.path("BranchCode").asText(branchCode));
+    // cc.setCourseName(node.path("CourseName").asText(""));
+    // cc.setIntake(node.path("Intake").asInt(0));
+    // cc.setAcademicYear(academicYear);
+    // collegeCourseRepository.save(cc);
+    // totalRows++;
+    // }
+    // }
+    // } catch (Exception ex) {
+    // // Don't let one branch's failure abort the whole sync — SBTET's API
+    // // can be flaky per-endpoint; log and continue with the rest.
+    // log.warn("Failed to sync college-wise courses for branch {}: {}", branchCode,
+    // ex.getMessage());
+    // }
+    // }
+    //
+    // log.info("Synced {} college-course rows across {} branches for AY {}.",
+    // totalRows, allCourses.size(), academicYear);
+    // return totalRows;
+    // }
 
     @Transactional
     public int syncCollegeWiseCourses() {
@@ -184,7 +185,8 @@ public class CourseService {
                     java.util.Set<String> seenCollegeCodes = new java.util.HashSet<>();
                     for (JsonNode node : table) {
                         String collegeCode = node.path("CollegeCode").asText("");
-                        if (!seenCollegeCodes.add(collegeCode)) continue;
+                        if (!seenCollegeCodes.add(collegeCode))
+                            continue;
 
                         CollegeCourse cc = new CollegeCourse();
                         cc.setCollegeCode(collegeCode);
@@ -205,7 +207,8 @@ public class CourseService {
             }
         }
 
-        log.info("Synced {} college-course rows across {} branches for AY {}.", totalRows, allCourses.size(), rawAcademicYear);
+        log.info("Synced {} college-course rows across {} branches for AY {}.", totalRows, allCourses.size(),
+                rawAcademicYear);
         return totalRows;
     }
     // ---------------------------------------------------------
