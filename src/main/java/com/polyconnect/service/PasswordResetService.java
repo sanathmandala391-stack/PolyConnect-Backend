@@ -52,6 +52,7 @@ public class PasswordResetService {
 
         User user = userRepository.findByUsernameOrEmailWithOrg(id)
                 .or(() -> userRepository.findByUsernameOrEmailWithOrg(id.toUpperCase()))
+                .or(() -> userRepository.findByUsernameOrEmailWithOrg(id.toLowerCase()))
                 .orElseThrow(() -> new IllegalArgumentException("No account found with that User Pin Number."));
 
         if (user.getEmail() == null || !user.getEmail().trim().equalsIgnoreCase(em)) {
@@ -77,10 +78,10 @@ public class PasswordResetService {
                 + "This OTP is valid for 10 minutes. Enter it on the portal to update your password.\n"
                 + "If you did not request a password reset, please ignore this email.";
 
-        boolean sent = emailService.sendEmail(user.getEmail().trim(), subject, body);
+        boolean sent = emailService.sendEmailAndConfirmDelivery(user.getEmail().trim(), subject, body);
         if (!sent) {
             otpStore.remove(user.getId());
-            throw new IllegalStateException("Could not send OTP email. Please verify your backend email settings.");
+            throw new IllegalStateException("Could not deliver OTP email right now. Please verify Gmail SMTP connectivity / App Password.");
         }
 
         String masked = maskEmail(user.getEmail().trim());

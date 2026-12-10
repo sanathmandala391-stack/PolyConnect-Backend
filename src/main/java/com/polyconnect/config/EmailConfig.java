@@ -54,20 +54,26 @@ public class EmailConfig {
         sender.setPassword(normalizedPass);
 
         Properties props = sender.getJavaMailProperties();
-        props.put("mail.smtp.auth", "true");
-        props.put("mail.smtp.connectiontimeout", "5000");
-        props.put("mail.smtp.timeout", "8000");
-        props.put("mail.smtp.writetimeout", "8000");
-        // Skip waiting for Gmail's QUIT 221 reply to reduce per-email SMTP latency.
-        props.put("mail.smtp.quitwait", "false");
-        props.put("mail.smtp.ssl.protocols", "TLSv1.2 TLSv1.3");
+        // Set timeouts & SSL options for BOTH "smtp" and "smtps" prefixes so Angus Mail honors them.
+        for (String prefix : new String[]{"mail.smtp.", "mail.smtps."}) {
+            props.put(prefix + "auth", "true");
+            props.put(prefix + "connectiontimeout", "5000");
+            props.put(prefix + "timeout", "8000");
+            props.put(prefix + "writetimeout", "8000");
+            props.put(prefix + "quitwait", "false");
+            props.put(prefix + "ssl.protocols", "TLSv1.2 TLSv1.3");
+        }
 
         if (sender.getPort() == 465) {
             props.put("mail.transport.protocol", "smtps");
             props.put("mail.smtp.ssl.enable", "true");
+            props.put("mail.smtps.ssl.enable", "true");
             props.put("mail.smtp.socketFactory.port", "465");
             props.put("mail.smtp.socketFactory.class", "javax.net.ssl.SSLSocketFactory");
             props.put("mail.smtp.socketFactory.fallback", "false");
+            props.put("mail.smtps.socketFactory.port", "465");
+            props.put("mail.smtps.socketFactory.class", "javax.net.ssl.SSLSocketFactory");
+            props.put("mail.smtps.socketFactory.fallback", "false");
         } else {
             props.put("mail.transport.protocol", "smtp");
             props.put("mail.smtp.starttls.enable", "true");

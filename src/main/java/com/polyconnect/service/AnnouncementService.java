@@ -29,7 +29,7 @@ public class AnnouncementService {
     @Cacheable(cacheNames = CacheConfig.PUBLIC_ANNOUNCEMENTS_CACHE, key = "'COLLEGE_' + #collegeId")
     @Transactional(readOnly = true)
     public List<Announcement> getCollegeAnnouncements(Long collegeId) {
-        return announcementRepository.findByCollegeIdOrderByPublishedAtDesc(collegeId);
+        return announcementRepository.findTop10ByCollegeIdAndTargetScopeOrderByPublishedAtDesc(collegeId, "COLLEGE");
     }
 
     @CacheEvict(cacheNames = CacheConfig.PUBLIC_ANNOUNCEMENTS_CACHE, allEntries = true)

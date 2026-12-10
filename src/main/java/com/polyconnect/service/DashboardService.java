@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Service
 public class DashboardService {
@@ -26,6 +27,7 @@ public class DashboardService {
     private final StudentApprovalRepository studentApprovalRepository;
     private final HodApprovalRepository hodApprovalRepository;
     private final CertificateApplicationRepository certificateApplicationRepository;
+    private final StudentComplaintRepository studentComplaintRepository;
 
     public DashboardService(
         StudentRepository studentRepository,
@@ -46,6 +48,32 @@ public class DashboardService {
             studentBadgeRepository,
             studentApprovalRepository,
             hodApprovalRepository,
+            null,
+            null
+        );
+    }
+
+    public DashboardService(
+        StudentRepository studentRepository,
+        AttendanceRepository attendanceRepository,
+        NotificationRepository notificationRepository,
+        AnnouncementRepository announcementRepository,
+        ReputationRepository reputationRepository,
+        StudentBadgeRepository studentBadgeRepository,
+        StudentApprovalRepository studentApprovalRepository,
+        HodApprovalRepository hodApprovalRepository,
+        CertificateApplicationRepository certificateApplicationRepository
+    ) {
+        this(
+            studentRepository,
+            attendanceRepository,
+            notificationRepository,
+            announcementRepository,
+            reputationRepository,
+            studentBadgeRepository,
+            studentApprovalRepository,
+            hodApprovalRepository,
+            certificateApplicationRepository,
             null
         );
     }
@@ -60,7 +88,8 @@ public class DashboardService {
         StudentBadgeRepository studentBadgeRepository,
         StudentApprovalRepository studentApprovalRepository,
         HodApprovalRepository hodApprovalRepository,
-        CertificateApplicationRepository certificateApplicationRepository
+        CertificateApplicationRepository certificateApplicationRepository,
+        StudentComplaintRepository studentComplaintRepository
     ) {
         this.studentRepository = studentRepository;
         this.attendanceRepository = attendanceRepository;
@@ -71,6 +100,7 @@ public class DashboardService {
         this.studentApprovalRepository = studentApprovalRepository;
         this.hodApprovalRepository = hodApprovalRepository;
         this.certificateApplicationRepository = certificateApplicationRepository;
+        this.studentComplaintRepository = studentComplaintRepository;
     }
 
     /**
@@ -89,16 +119,29 @@ public class DashboardService {
         data.put("badges", studentBadgeRepository.findByStudentId(student.getId()));
         reputationRepository.findById(student.getId()).ifPresent(rep -> data.put("reputation", rep));
 
-        // Bounded announcements (top 10 statewide + top 10 college)
+        // Bounded announcements (top 10 statewide + top 10 college-wide excluding other branches' notices)
         List<Announcement> announcements = new ArrayList<>(
             announcementRepository.findTop10ByTargetScopeOrderByPublishedAtDesc("STATEWIDE")
         );
         if (student.getCollege() != null) {
             announcements.addAll(
-                announcementRepository.findTop10ByCollegeIdOrderByPublishedAtDesc(student.getCollege().getId())
+                announcementRepository.findTop10ByCollegeIdAndTargetScopeOrderByPublishedAtDesc(
+                    student.getCollege().getId(), "COLLEGE"
+                )
             );
         }
         data.put("recentAnnouncements", announcements);
+
+        // Strict Branch-Specific HOD Notices: ONLY students of exact college + branch receive these
+        List<Announcement> branchNotices = List.of();
+        if (student.getCollege() != null && student.getBranch() != null) {
+            branchNotices = announcementRepository.findByCollegeIdAndBranchIdAndTargetScopeOrderByPublishedAtDesc(
+                student.getCollege().getId(),
+                student.getBranch().getId(),
+                "BRANCH"
+            );
+        }
+        data.put("branchNotices", branchNotices);
 
         return data;
     }
@@ -128,6 +171,19 @@ public class DashboardService {
             )
             : 0L;
         data.put("pendingCertificatesCount", pendingCertificates);
+        long openComplaints = studentComplaintRepository != null
+            ? studentComplaintRepository.countByCollegeIdAndBranchIdAndStatusIn(
+                collegeId,
+                branchId,
+                List.of("SUBMITTED", "UNDER_REVIEW", "ACTION_REQUIRED")
+            )
+            : 0L;
+        data.put("openComplaintsCount", openComplaints);
+        data.put("branchNotices",
+            announcementRepository.findByCollegeIdAndBranchIdAndTargetScopeOrderByPublishedAtDesc(
+                collegeId, branchId, "BRANCH"
+            )
+        );
         data.put("students", students);
         data.put("detentionRisks", detentionRisks);
         data.put("pendingApprovals", pendingApprovals);

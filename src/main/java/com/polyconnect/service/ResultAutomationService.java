@@ -38,6 +38,9 @@ public class ResultAutomationService {
     private final NotificationService notificationService;
     private final EmailService emailService;
 
+    @Autowired(required = false)
+    private DiplomaProgressService diplomaProgressService;
+
     @Value("${polyconnect.portal.frontend-url:https://polyconnect-two.vercel.app}")
     private String frontendUrl;
 
@@ -250,6 +253,15 @@ public class ResultAutomationService {
                         }
                         student.setTotalBacklogs(backlogs);
                         updatedStudent = student;
+                    }
+
+                    // Sync normalized Diploma Progress Tracker & attempt history automatically
+                    if (diplomaProgressService != null) {
+                        try {
+                            diplomaProgressService.syncFromConsolidatedPayload(student, consolidated);
+                        } catch (Exception ex) {
+                            log.debug("DiplomaProgressService auto-sync skipped for {}: {}", pin, ex.getMessage());
+                        }
                     }
 
                     // Group subjects by (Semester | ExamMonthYear) preserving order

@@ -25,6 +25,13 @@
 
         @Autowired
         private SyncStatusService syncStatusService;
+
+        @Autowired(required = false)
+        private com.polyconnect.service.DiplomaProgressService diplomaProgressService;
+
+        @Autowired(required = false)
+        private com.polyconnect.repository.StudentRepository studentRepository;
+
         public SbtetController(SbtetResultService resultService, SbtetCircularService circularService) {
             this.resultService = resultService;
             this.circularService= circularService;
@@ -64,6 +71,13 @@
         @GetMapping("/consolidated-results")
         public ResponseEntity<Map<String, Object>> getConsolidatedResults(@RequestParam("pin") String pin) {
             Map<String, Object> result = resultService.fetchConsolidatedResults(pin);
+            if (diplomaProgressService != null && studentRepository != null
+                    && result != null && Boolean.TRUE.equals(result.get("success"))) {
+                try {
+                    studentRepository.findByPin(pin.trim())
+                            .ifPresent(st -> diplomaProgressService.syncFromConsolidatedPayload(st, result));
+                } catch (Exception ignored) {}
+            }
             return ResponseEntity.ok(result);
         }
 

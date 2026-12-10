@@ -10,6 +10,8 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 public class PolyConnectApplication {
 
     public static void main(String[] args) {
+        // Force IPv4 stack on Windows/Linux so Gmail SMTP (465/587) avoids dead IPv6 routes.
+        System.setProperty("java.net.preferIPv4Stack", "true");
         SpringApplication.run(PolyConnectApplication.class, args);
         BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
 

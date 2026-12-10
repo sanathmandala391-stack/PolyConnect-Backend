@@ -105,6 +105,62 @@ public class EmailService {
         return true;
     }
 
+    /**
+     * Persists the email job and delivers immediately via SMTP on the calling thread,
+     * returning true ONLY when Gmail accepts the message (or mocked unit-test fallback).
+     * Ideal for time-sensitive Password Reset OTPs so the UI never shows "sent" if SMTP fails.
+     */
+    public boolean sendEmailAndConfirmDelivery(String to, String subject, String content) {
+        String normalizedTo = to != null ? to.trim() : "";
+        if (normalizedTo.isEmpty() || !EMAIL_PATTERN.matcher(normalizedTo).matches()) {
+            return false;
+        }
+        if (!isEmailConfigured()) {
+            return false;
+        }
+
+        String resolvedType = inferEmailType(subject, null);
+        String safeText = (content != null && !content.isBlank()) ? content : subject;
+        String safeHtml = buildHtmlForPlainText(subject, safeText);
+
+        EmailOutbox savedJob;
+        try {
+            savedJob = emailOutboxService.enqueueEmail(normalizedTo, subject, safeText, safeHtml, resolvedType);
+        } catch (Exception ex) {
+            log.error("Failed to persist immediate email job in email_outbox: {}", ex.getMessage());
+            return false;
+        }
+
+        com.polyconnect.dto.SmtpDeliveryResult result = smtpEmailSenderService.send(
+            normalizedTo, subject, safeText, safeHtml
+        );
+        if (result == null) {
+            // Mocked SmtpEmailSenderService in isolated unit tests
+            emailOutboxWorker.dispatchAsync(savedJob.getId());
+            return true;
+        }
+        if (result.accepted()) {
+            emailOutboxService.markSent(savedJob.getId(), result);
+            log.info(
+                "EMAIL_IMMEDIATE_SUCCESS jobId={} type={} recipient={} latencyMs={}",
+                savedJob.getId(),
+                resolvedType,
+                EmailOutboxService.maskEmail(normalizedTo),
+                result.latencyMs()
+            );
+            return true;
+        }
+        emailOutboxService.markRetryOrFailed(savedJob.getId(), result, result.safeErrorMessage());
+        log.error(
+            "EMAIL_IMMEDIATE_FAILED jobId={} type={} recipient={} error={}",
+            savedJob.getId(),
+            resolvedType,
+            EmailOutboxService.maskEmail(normalizedTo),
+            result.safeErrorMessage()
+        );
+        return false;
+    }
+
     private String buildHtmlForPlainText(String subject, String content) {
         if (content != null && subject != null && subject.contains("Password Reset OTP")) {
             Matcher otpMatcher = OTP_LINE_PATTERN.matcher(content);

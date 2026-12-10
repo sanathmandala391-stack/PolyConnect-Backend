@@ -12,5 +12,7 @@ public interface AnnouncementRepository extends JpaRepository<Announcement, Long
     List<Announcement> findTop10ByTargetScopeOrderByPublishedAtDesc(String targetScope);
     List<Announcement> findByCollegeIdOrderByPublishedAtDesc(Long collegeId);
     List<Announcement> findTop10ByCollegeIdOrderByPublishedAtDesc(Long collegeId);
+    List<Announcement> findTop10ByCollegeIdAndTargetScopeOrderByPublishedAtDesc(Long collegeId, String targetScope);
     List<Announcement> findByCollegeIdAndBranchIdOrderByPublishedAtDesc(Long collegeId, Long branchId);
+    List<Announcement> findByCollegeIdAndBranchIdAndTargetScopeOrderByPublishedAtDesc(Long collegeId, Long branchId, String targetScope);
 }

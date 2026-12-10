@@ -32,14 +32,14 @@ class PasswordResetServiceTest {
 
         when(emailService.isEmailConfigured()).thenReturn(true);
         when(userRepo.findByUsernameOrEmailWithOrg("24047-CS-023")).thenReturn(Optional.of(student));
-        when(emailService.sendEmail(eq("sanath@example.com"), anyString(), anyString())).thenReturn(true);
+        when(emailService.sendEmailAndConfirmDelivery(eq("sanath@example.com"), anyString(), anyString())).thenReturn(true);
 
         PasswordResetService service = new PasswordResetService(userRepo, encoder, emailService, uds);
         Map<String, Object> sendRes = service.requestPasswordResetOtp("24047-CS-023", "sanath@example.com");
         assertEquals(true, sendRes.get("success"));
 
         var bodyCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
-        verify(emailService).sendEmail(eq("sanath@example.com"), anyString(), bodyCaptor.capture());
+        verify(emailService).sendEmailAndConfirmDelivery(eq("sanath@example.com"), anyString(), bodyCaptor.capture());
         String emailBody = bodyCaptor.getValue();
         assertTrue(emailBody.contains("MANDALA SANATH KUMAR"));
         assertTrue(emailBody.contains("24047-CS-023"));
