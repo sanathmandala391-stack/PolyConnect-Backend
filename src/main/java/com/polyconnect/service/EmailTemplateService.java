@@ -6,58 +6,44 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Generates official Telangana Government / SBTET memorandum-styled
- * HTML email bodies along with clean plain-text alternatives.
+ * Generates clean, simple official portal HTML email bodies
+ * with plain-text alternatives for SBTET Telangana / POLYCONNECT.
  */
 @Service
 public class EmailTemplateService {
 
     private static final String HEADER_COLOR = "#0B3D63";
     private static final String ACCENT_BLUE = "#35A5F1";
-    private static final String GOLD_RULE = "#C59B27";
 
     public String renderOtpEmailHtml(String fullName, String identifier, String otp, int expiryMinutes) {
-        String safeName = safe(fullName, "PolyConnect User");
+        String safeName = safe(fullName, "User");
         String safePin = safe(identifier, "-");
         String safeOtp = safe(otp, "");
 
-        Map<String, String> details = new LinkedHashMap<>();
-        details.put("Candidate / User Name", safeName);
-        details.put("PIN / User ID", safePin);
-        details.put("One-Time Password (OTP)", "__OTP_PLACEHOLDER__");
-        details.put("Validity Period", expiryMinutes + " Minutes from Time of Issue");
-
-        String tableHtml = renderKeyValueTable(details).replace(
-            escapeHtml("__OTP_PLACEHOLDER__"),
-            "<span style=\"display:inline-block;padding:4px 10px;background-color:#EEF4FA;border:1px solid #0B3D63;"
-                + "font-family:Consolas,'Courier New',monospace;font-size:21px;font-weight:700;letter-spacing:5px;"
-                + "color:#0B3D63;\">" + escapeHtml(safeOtp) + "</span>"
-        );
-
         String body = """
-            <p style="margin:0 0 12px;color:#0F172A;font-size:14px;line-height:1.6;">
-              Sir / Madam (<strong>%s</strong>),
+            <p style="margin:0 0 12px;">Dear <strong>%s</strong>,</p>
+            <p style="margin:0 0 14px;">
+              Your One-Time Password (OTP) to reset your POLYCONNECT password for PIN <strong>%s</strong> is:
             </p>
-            <p style="margin:0 0 16px;color:#1E293B;font-size:14px;line-height:1.65;">
-              With reference to your password reset request submitted on the <strong>POLYCONNECT &mdash; Telangana SBTET Polytechnic Portal</strong>, your official One-Time Verification Password (OTP) details are furnished below:
-            </p>
-            %s
-            <div style="margin-top:16px;padding:12px 14px;border:1px solid #CBD5E1;border-left:4px solid #0B3D63;background:#F8FAFC;color:#1E293B;font-size:12px;line-height:1.6;">
-              <strong>STATUTORY SECURITY ADVISORY:</strong> Never share this OTP with anyone. This One-Time Password is confidential and valid strictly for %d minutes. Officials of SBTET Telangana or POLYCONNECT Administration never solicit OTPs or passwords by telephone, SMS, or email. If this request was not initiated by you, kindly disregard this communication.
+            <div style="margin:14px 0;padding:12px 18px;background:#F8FAFC;border:1px solid #CBD5E1;display:inline-block;font-family:Consolas,'Courier New',monospace;font-size:24px;font-weight:700;letter-spacing:5px;color:#0B3D63;">
+              %s
             </div>
+            <p style="margin:14px 0 8px;">
+              This OTP is valid for <strong>%d minutes</strong>. Never share this OTP with anyone.
+            </p>
+            <p style="margin:0 0 16px;color:#475569;font-size:13px;">
+              If you did not request a password reset, please ignore this email.
+            </p>
             %s
             """.formatted(
             escapeHtml(safeName),
-            tableHtml,
+            escapeHtml(safePin),
+            escapeHtml(safeOtp),
             expiryMinutes,
-            renderOfficialSignOff()
+            renderSimpleSignOff()
         );
 
-        return wrapGovLayout(
-            "Sub: Password Reset Verification One-Time Password (OTP)",
-            "OFFICIAL ACCOUNT SECURITY MEMORANDUM",
-            body
-        );
+        return wrapGovLayout("Password Reset OTP", body);
     }
 
     public String renderRevocationEmailHtml(
@@ -68,132 +54,90 @@ public class EmailTemplateService {
         String reason
     ) {
         Map<String, String> details = new LinkedHashMap<>();
-        details.put("Account Holder", safe(fullName, "User"));
-        details.put("PIN / User ID", safe(identifier, "-"));
-        details.put("Notice Category", safe(category, "Disciplinary / Security Review"));
-        details.put("Suspension Duration", safe(duration, "Until Reviewed"));
-        details.put("Recorded Remarks", safe(reason, "Policy compliance review"));
+        details.put("Name", safe(fullName, "User"));
+        details.put("PIN / ID", safe(identifier, "-"));
+        details.put("Category", safe(category, "Account Review"));
+        details.put("Duration", safe(duration, "Until Reviewed"));
+        details.put("Reason", safe(reason, "Policy review"));
 
         String body = """
-            <p style="margin:0 0 12px;color:#0F172A;font-size:14px;line-height:1.6;">
-              Sir / Madam (<strong>%s</strong>),
-            </p>
-            <p style="margin:0 0 16px;color:#1E293B;font-size:14px;line-height:1.65;">
-              This is an official communication from the <strong>POLYCONNECT Administration</strong>. Access to your portal account has been temporarily <strong>REVOKED / SUSPENDED</strong> as detailed below:
+            <p style="margin:0 0 12px;">Dear <strong>%s</strong>,</p>
+            <p style="margin:0 0 12px;">
+              Your POLYCONNECT portal account access has been temporarily suspended.
             </p>
             %s
-            <p style="margin:14px 0 0;color:#334155;font-size:13px;line-height:1.6;">
-              You are advised to contact your Head of Department (HOD) or Polytechnic Institution Administration for further clarification or review.
+            <p style="margin:12px 0 16px;color:#475569;font-size:13px;">
+              Please contact your Head of Department (HOD) or college administration for assistance.
             </p>
             %s
             """.formatted(
             escapeHtml(safe(fullName, "User")),
             renderKeyValueTable(details),
-            renderOfficialSignOff()
+            renderSimpleSignOff()
         );
 
-        return wrapGovLayout(
-            "Sub: Official Notice of Account Access Suspension",
-            "ADMINISTRATIVE & DISCIPLINARY MEMORANDUM",
-            body
-        );
+        return wrapGovLayout("Account Access Suspended", body);
     }
 
     public String renderRestorationEmailHtml(String fullName, String identifier, String reason) {
         Map<String, String> details = new LinkedHashMap<>();
-        details.put("Account Holder", safe(fullName, "User"));
-        details.put("PIN / User ID", safe(identifier, "-"));
-        details.put("Current Status", "ACTIVE / RESTORED");
-        details.put("Administrative Remarks", safe(reason, "Access cleared by Administrator"));
+        details.put("Name", safe(fullName, "User"));
+        details.put("PIN / ID", safe(identifier, "-"));
+        details.put("Status", "Active / Restored");
+        details.put("Remarks", safe(reason, "Cleared by Administrator"));
 
         String body = """
-            <p style="margin:0 0 12px;color:#0F172A;font-size:14px;line-height:1.6;">
-              Sir / Madam (<strong>%s</strong>),
-            </p>
-            <p style="margin:0 0 16px;color:#1E293B;font-size:14px;line-height:1.65;">
-              Your access to the <strong>POLYCONNECT &mdash; Telangana SBTET Polytechnic Portal</strong> has been officially <strong>RESTORED</strong>. Details are furnished below:
+            <p style="margin:0 0 12px;">Dear <strong>%s</strong>,</p>
+            <p style="margin:0 0 12px;">
+              Your POLYCONNECT portal account access has been restored. You can sign in normally now.
             </p>
             %s
-            <p style="margin:14px 0 0;color:#334155;font-size:13px;line-height:1.6;">
-              You may now sign in normally to the portal using your authorized credentials.
-            </p>
             %s
             """.formatted(
             escapeHtml(safe(fullName, "User")),
             renderKeyValueTable(details),
-            renderOfficialSignOff()
+            renderSimpleSignOff()
         );
 
-        return wrapGovLayout(
-            "Sub: Official Confirmation of Account Access Restoration",
-            "ADMINISTRATIVE CONFIRMATION MEMORANDUM",
-            body
-        );
+        return wrapGovLayout("Account Access Restored", body);
     }
 
     public String renderGeneralNotificationHtml(String subject, String plainTextBody) {
         String body = """
-            <div style="color:#1E293B;font-size:14px;line-height:1.7;white-space:pre-line;">%s</div>
-            %s
-            """.formatted(escapeHtml(safe(plainTextBody, "")), renderOfficialSignOff());
-        return wrapGovLayout(
-            "Sub: " + safe(subject, "Official Academic Notification"),
-            "OFFICIAL ACADEMIC & EXAMINATION COMMUNICATION",
-            body
-        );
+            <div style="color:#1E293B;font-size:14px;line-height:1.65;white-space:pre-line;">%s</div>
+            <div style="margin-top:16px;">%s</div>
+            """.formatted(escapeHtml(safe(plainTextBody, "")), renderSimpleSignOff());
+        return wrapGovLayout(safe(subject, "Portal Notification"), body);
     }
 
-    private String wrapGovLayout(String title, String eyebrow, String innerBodyHtml) {
+    private String wrapGovLayout(String title, String innerBodyHtml) {
         return """
             <!DOCTYPE html>
             <html lang="en">
             <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
-            <body style="margin:0;padding:0;background-color:#EEF2F6;font-family:Arial,Helvetica,sans-serif;">
-              <table role="presentation" width="100%%" cellspacing="0" cellpadding="0" border="0" style="background-color:#EEF2F6;padding:24px 12px;">
+            <body style="margin:0;padding:0;background-color:#F1F5F9;font-family:Arial,Helvetica,sans-serif;color:#1E293B;">
+              <table role="presentation" width="100%%" cellspacing="0" cellpadding="0" border="0" style="background-color:#F1F5F9;padding:20px 12px;">
                 <tr>
                   <td align="center">
-                    <table role="presentation" width="640" cellspacing="0" cellpadding="0" border="0" style="max-width:640px;width:100%%;background-color:#FFFFFF;border:1px solid #94A3B8;">
+                    <table role="presentation" width="580" cellspacing="0" cellpadding="0" border="0" style="max-width:580px;width:100%%;background-color:#FFFFFF;border:1px solid #CBD5E1;">
                       <tr>
-                        <td style="height:4px;background-color:%s;font-size:0;line-height:0;">&nbsp;</td>
-                      </tr>
-                      <tr>
-                        <td style="background-color:%s;padding:18px 24px;color:#FFFFFF;border-bottom:3px solid %s;">
-                          <div style="font-size:10px;letter-spacing:1.4px;text-transform:uppercase;font-weight:700;color:#DBEAFE;">
-                            Government of Telangana &bull; Department of Technical Education
+                        <td style="background-color:%s;padding:14px 20px;border-bottom:3px solid %s;">
+                          <div style="font-size:15px;font-weight:700;color:#FFFFFF;">
+                            SBTET Telangana &mdash; POLYCONNECT
                           </div>
-                          <div style="font-size:17px;font-weight:700;margin-top:4px;letter-spacing:0.3px;font-family:Georgia,'Times New Roman',Times,serif;color:#FFFFFF;">
-                            STATE BOARD OF TECHNICAL EDUCATION AND TRAINING (SBTET), TELANGANA
-                          </div>
-                          <div style="font-size:11px;margin-top:4px;color:#E2E8F0;letter-spacing:0.6px;text-transform:uppercase;">
-                            POLYCONNECT &bull; Official Digital Academic &amp; Student Services Portal
-                          </div>
-                        </td>
-                      </tr>
-                      <tr>
-                        <td style="background-color:#F8FAFC;padding:12px 24px;border-bottom:1px solid #CBD5E1;">
-                          <table role="presentation" width="100%%" cellspacing="0" cellpadding="0" border="0">
-                            <tr>
-                              <td style="font-size:10px;letter-spacing:1.1px;text-transform:uppercase;font-weight:700;color:#0B3D63;">
-                                %s
-                              </td>
-                              <td align="right" style="font-size:11px;font-weight:700;color:#475569;">
-                                Portal Ref: SBTET-POLYCONNECT
-                              </td>
-                            </tr>
-                          </table>
-                          <div style="font-size:15px;font-weight:700;color:#0F172A;margin-top:5px;">
+                          <div style="font-size:12px;margin-top:3px;color:#E2E8F0;">
                             %s
                           </div>
                         </td>
                       </tr>
                       <tr>
-                        <td style="padding:22px 24px;">
+                        <td style="padding:20px;font-size:14px;line-height:1.6;color:#1E293B;">
                           %s
                         </td>
                       </tr>
                       <tr>
-                        <td style="background-color:#F1F5F9;padding:12px 24px;border-top:1px solid #CBD5E1;color:#475569;font-size:11px;line-height:1.5;">
-                          <strong>Notice:</strong> This is a system-generated official communication issued via <strong>POLYCONNECT (TG SBTET Ecosystem)</strong>. Please do not reply directly to this automated address.
+                        <td style="background-color:#F8FAFC;padding:12px 20px;border-top:1px solid #E2E8F0;color:#64748B;font-size:11px;line-height:1.5;">
+                          This is an automated email from POLYCONNECT (SBTET Telangana). Please do not reply.
                         </td>
                       </tr>
                     </table>
@@ -202,29 +146,29 @@ public class EmailTemplateService {
               </table>
             </body>
             </html>
-            """.formatted(ACCENT_BLUE, HEADER_COLOR, GOLD_RULE, escapeHtml(eyebrow), escapeHtml(title), innerBodyHtml);
+            """.formatted(HEADER_COLOR, ACCENT_BLUE, escapeHtml(title), innerBodyHtml);
     }
 
-    private String renderOfficialSignOff() {
+    private String renderSimpleSignOff() {
         return """
-            <div style="margin-top:20px;padding-top:14px;border-top:1px solid #CBD5E1;font-size:13px;color:#0F172A;line-height:1.6;">
-              Yours faithfully,<br/>
-              <strong>Portal Administration</strong><br/>
-              <span style="font-size:12px;color:#475569;">POLYCONNECT &bull; Telangana State Board of Technical Education &amp; Training (SBTET)</span>
-            </div>
+            <p style="margin:0;color:#334155;font-size:13px;line-height:1.5;">
+              Regards,<br/>
+              <strong>POLYCONNECT Portal</strong><br/>
+              SBTET Telangana
+            </p>
             """;
     }
 
     private String renderKeyValueTable(Map<String, String> details) {
         StringBuilder sb = new StringBuilder();
         sb.append("<table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" border=\"0\" ")
-          .append("style=\"border-collapse:collapse;margin:14px 0;border:1px solid #94A3B8;\">");
+          .append("style=\"border-collapse:collapse;margin:12px 0;border:1px solid #CBD5E1;\">");
         for (Map.Entry<String, String> entry : details.entrySet()) {
             sb.append("<tr>")
-              .append("<td style=\"padding:9px 12px;background:#EEF2F6;border-bottom:1px solid #CBD5E1;border-right:1px solid #CBD5E1;font-size:12px;font-weight:700;color:#334155;width:36%;\">")
+              .append("<td style=\"padding:8px 10px;background:#F8FAFC;border-bottom:1px solid #CBD5E1;border-right:1px solid #CBD5E1;font-size:12px;font-weight:700;color:#334155;width:34%;\">")
               .append(escapeHtml(entry.getKey()))
               .append("</td>")
-              .append("<td style=\"padding:9px 12px;background:#FFFFFF;border-bottom:1px solid #CBD5E1;font-size:13px;color:#0F172A;font-weight:600;\">")
+              .append("<td style=\"padding:8px 10px;background:#FFFFFF;border-bottom:1px solid #CBD5E1;font-size:13px;color:#0F172A;\">")
               .append(escapeHtml(entry.getValue()))
               .append("</td>")
               .append("</tr>");
