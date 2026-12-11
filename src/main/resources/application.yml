@@ -134,6 +134,10 @@ polyconnect:
   mail:
     from: ${MAIL_FROM:}
     sender-name: ${MAIL_SENDER_NAME:POLYCONNECT SBTET}
+    https-relay:
+      url: ${MAIL_HTTPS_RELAY_URL:}
+      secret: ${MAIL_HTTPS_RELAY_SECRET:}
+      primary: ${MAIL_HTTPS_RELAY_PRIMARY:false}
     outbox:
       poll-delay-ms: ${MAIL_OUTBOX_POLL_DELAY_MS:15000}
 

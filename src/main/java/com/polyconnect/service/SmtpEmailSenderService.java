@@ -1,5 +1,7 @@
 package com.polyconnect.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.polyconnect.dto.SmtpDeliveryResult;
 import jakarta.mail.internet.MimeMessage;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,43 +14,105 @@ import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Properties;
 import java.util.regex.Pattern;
 
 /**
- * High-speed Gmail SMTP sender using Jakarta Mail MIME messages.
- * Never logs SMTP passwords, OTPs, or email body contents.
+ * High-speed Gmail email sender using Jakarta Mail SMTP (465/587)
+ * with optional HTTPS Port-443 Gmail Relay support for cloud hosts
+ * (such as Render Free Tier) that block outbound SMTP ports 25/465/587.
+ * Never logs SMTP passwords, relay secrets, OTPs, or email body contents.
  */
 @Service
 public class SmtpEmailSenderService {
 
     private static final Pattern EMAIL_PATTERN =
         Pattern.compile("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
     private final JavaMailSender mailSender;
     private final String mailUsername;
     private final String mailPassword;
     private final String fromEmail;
     private final String senderName;
+    private final String httpsRelayUrl;
+    private final String httpsRelaySecret;
+    private final boolean httpsRelayPrimary;
+    private final HttpClient httpClient;
 
+    public SmtpEmailSenderService(
+        JavaMailSender mailSender,
+        String mailUsername,
+        String mailPassword,
+        String fromEmail,
+        String senderName
+    ) {
+        this(mailSender, mailUsername, mailPassword, fromEmail, senderName, "", "", false, defaultHttpClient());
+    }
+
+    @Autowired
     public SmtpEmailSenderService(
         @Autowired(required = false) JavaMailSender mailSender,
         @Value("${spring.mail.username:}") String mailUsername,
         @Value("${spring.mail.password:}") String mailPassword,
         @Value("${polyconnect.mail.from:}") String fromEmail,
-        @Value("${polyconnect.mail.sender-name:POLYCONNECT SBTET}") String senderName
+        @Value("${polyconnect.mail.sender-name:POLYCONNECT SBTET}") String senderName,
+        @Value("${polyconnect.mail.https-relay.url:}") String httpsRelayUrl,
+        @Value("${polyconnect.mail.https-relay.secret:}") String httpsRelaySecret,
+        @Value("${polyconnect.mail.https-relay.primary:false}") boolean httpsRelayPrimary
+    ) {
+        this(mailSender, mailUsername, mailPassword, fromEmail, senderName, httpsRelayUrl, httpsRelaySecret, httpsRelayPrimary, defaultHttpClient());
+    }
+
+    SmtpEmailSenderService(
+        JavaMailSender mailSender,
+        String mailUsername,
+        String mailPassword,
+        String fromEmail,
+        String senderName,
+        String httpsRelayUrl,
+        String httpsRelaySecret,
+        boolean httpsRelayPrimary,
+        HttpClient httpClient
     ) {
         this.mailSender = mailSender;
         this.mailUsername = mailUsername != null ? mailUsername.trim() : "";
         this.mailPassword = mailPassword != null ? mailPassword.replaceAll("\\s+", "") : "";
         this.fromEmail = fromEmail != null ? fromEmail.trim() : "";
         this.senderName = (senderName != null && !senderName.isBlank()) ? senderName.trim() : "POLYCONNECT SBTET";
+        this.httpsRelayUrl = httpsRelayUrl != null ? httpsRelayUrl.trim() : "";
+        this.httpsRelaySecret = httpsRelaySecret != null ? httpsRelaySecret.trim() : "";
+        this.httpsRelayPrimary = httpsRelayPrimary;
+        this.httpClient = httpClient != null ? httpClient : defaultHttpClient();
+    }
+
+    private static HttpClient defaultHttpClient() {
+        return HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(6))
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .build();
+    }
+
+    public boolean isSmtpConfigured() {
+        return mailSender != null && !mailUsername.isBlank() && !mailPassword.isBlank();
+    }
+
+    public boolean isHttpsRelayConfigured() {
+        return !httpsRelayUrl.isBlank()
+            && (httpsRelayUrl.startsWith("https://") || httpsRelayUrl.startsWith("http://"));
     }
 
     public boolean isConfigured() {
-        return mailSender != null && !mailUsername.isBlank() && !mailPassword.isBlank();
+        return isSmtpConfigured() || isHttpsRelayConfigured();
     }
 
     public String getEffectiveSenderEmail() {
@@ -72,7 +136,7 @@ public class SmtpEmailSenderService {
                 0L,
                 false,
                 "CONFIG_ERROR",
-                "Gmail SMTP credentials (MAIL_USERNAME / MAIL_PASSWORD) are not configured."
+                "Gmail SMTP credentials (MAIL_USERNAME / MAIL_PASSWORD) or MAIL_HTTPS_RELAY_URL are not configured."
             );
         }
 
@@ -87,7 +151,7 @@ public class SmtpEmailSenderService {
         }
 
         String senderAddr = getEffectiveSenderEmail();
-        if (senderAddr.isEmpty()) {
+        if (senderAddr.isEmpty() && isSmtpConfigured()) {
             return SmtpDeliveryResult.failed(
                 0L,
                 false,
@@ -100,6 +164,14 @@ public class SmtpEmailSenderService {
         String safeText = (textContent != null && !textContent.isBlank()) ? textContent : safeSubject;
 
         long startNanos = System.nanoTime();
+
+        if ((httpsRelayPrimary || !isSmtpConfigured()) && isHttpsRelayConfigured()) {
+            SmtpDeliveryResult relayRes = sendViaHttpsRelay(recipient, safeSubject, safeText, htmlContent, startNanos);
+            if (relayRes.accepted() || !isSmtpConfigured() || !relayRes.retryable()) {
+                return relayRes;
+            }
+        }
+
         try {
             return sendUsingSender(mailSender, senderAddr, recipient, safeSubject, safeText, htmlContent, startNanos);
         } catch (MailAuthenticationException ex) {
@@ -121,19 +193,29 @@ public class SmtpEmailSenderService {
         } catch (MailSendException ex) {
             String msg = ex.getMessage() != null ? ex.getMessage() : "";
             // Automatic fallback from port 465 SSL to port 587 STARTTLS when a connection/timeout occurs.
-            if (isConnectionFailure(msg) && mailSender instanceof JavaMailSenderImpl primaryImpl && primaryImpl.getPort() != 587) {
-                try {
-                    JavaMailSenderImpl fallback = buildStartTls587Fallback(primaryImpl);
-                    return sendUsingSender(fallback, senderAddr, recipient, safeSubject, safeText, htmlContent, startNanos);
-                } catch (Exception fallbackEx) {
-                    long latencyMs = (System.nanoTime() - startNanos) / 1_000_000L;
-                    return SmtpDeliveryResult.failed(
-                        latencyMs,
-                        true,
-                        "SMTP_TRANSIENT_ERROR",
-                        "Gmail SMTP delivery error (465 & 587 fallback failed): " + sanitizeError(fallbackEx.getMessage())
-                    );
+            if (isConnectionFailure(msg)) {
+                Exception port587Error = null;
+                if (mailSender instanceof JavaMailSenderImpl primaryImpl && primaryImpl.getPort() != 587) {
+                    try {
+                        JavaMailSenderImpl fallback = buildStartTls587Fallback(primaryImpl);
+                        return sendUsingSender(fallback, senderAddr, recipient, safeSubject, safeText, htmlContent, startNanos);
+                    } catch (Exception fallbackEx) {
+                        port587Error = fallbackEx;
+                    }
                 }
+                // Automatic Port-443 HTTPS Gmail Relay fallback when both 465 and 587 are blocked (e.g., Render Free Tier).
+                if (isHttpsRelayConfigured()) {
+                    return sendViaHttpsRelay(recipient, safeSubject, safeText, htmlContent, startNanos);
+                }
+                long latencyMs = (System.nanoTime() - startNanos) / 1_000_000L;
+                String detail = port587Error != null ? port587Error.getMessage() : msg;
+                return SmtpDeliveryResult.failed(
+                    latencyMs,
+                    true,
+                    "SMTP_CONNECTION_BLOCKED",
+                    "Gmail SMTP ports 465/587 timed out (Render Free Tier blocks outbound SMTP ports; set MAIL_HTTPS_RELAY_URL for port 443 delivery): "
+                        + sanitizeError(detail)
+                );
             }
             long latencyMs = (System.nanoTime() - startNanos) / 1_000_000L;
             boolean permanent = isPermanentSmtpFailure(msg);
@@ -150,6 +232,91 @@ public class SmtpEmailSenderService {
                 true,
                 "SMTP_ERROR",
                 "Unexpected SMTP failure: " + sanitizeError(ex.getMessage())
+            );
+        }
+    }
+
+    private SmtpDeliveryResult sendViaHttpsRelay(
+        String recipient,
+        String subject,
+        String textContent,
+        String htmlContent,
+        long startNanos
+    ) {
+        try {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            if (!httpsRelaySecret.isBlank()) {
+                payload.put("secret", httpsRelaySecret);
+            }
+            payload.put("to", recipient);
+            payload.put("subject", subject);
+            payload.put("text", textContent);
+            if (htmlContent != null && !htmlContent.isBlank()) {
+                payload.put("html", htmlContent);
+            }
+            payload.put("senderName", senderName);
+            payload.put("from", getEffectiveSenderEmail());
+
+            String json = OBJECT_MAPPER.writeValueAsString(payload);
+            HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(httpsRelayUrl))
+                .timeout(Duration.ofSeconds(12))
+                .header("Content-Type", "application/json; charset=UTF-8")
+                .header("Accept", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
+                .build();
+
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            long latencyMs = (System.nanoTime() - startNanos) / 1_000_000L;
+            int status = response.statusCode();
+            String body = response.body() != null ? response.body() : "";
+
+            if (status >= 200 && status < 300) {
+                String trimmed = body.trim();
+                if (trimmed.startsWith("<") && trimmed.toLowerCase(Locale.ROOT).contains("accounts.google.com")) {
+                    return SmtpDeliveryResult.failed(
+                        latencyMs,
+                        false,
+                        "RELAY_AUTH_ERROR",
+                        "HTTPS Gmail Relay returned Google Sign-In HTML. Deploy Web App with access set to 'Anyone'."
+                    );
+                }
+                if (trimmed.startsWith("{")) {
+                    JsonNode root = OBJECT_MAPPER.readTree(trimmed);
+                    if (root.has("ok") && !root.path("ok").asBoolean(true)) {
+                        String errMsg = root.path("error").asText("Relay rejected delivery");
+                        boolean authErr = errMsg.toLowerCase(Locale.ROOT).contains("unauthorized")
+                            || errMsg.toLowerCase(Locale.ROOT).contains("secret");
+                        return SmtpDeliveryResult.failed(
+                            latencyMs,
+                            !authErr,
+                            authErr ? "RELAY_AUTH_ERROR" : "RELAY_ERROR",
+                            "HTTPS Gmail Relay error: " + sanitizeError(errMsg)
+                        );
+                    }
+                    String msgId = root.path("messageId").asText("");
+                    return SmtpDeliveryResult.accepted(
+                        msgId.isBlank() ? "<https-relay@gmail.com>" : msgId,
+                        latencyMs
+                    );
+                }
+                return SmtpDeliveryResult.accepted("<https-relay@gmail.com>", latencyMs);
+            }
+
+            boolean retryable = status >= 500 || status == 429;
+            return SmtpDeliveryResult.failed(
+                latencyMs,
+                retryable,
+                retryable ? "RELAY_TRANSIENT_ERROR" : "RELAY_ERROR",
+                "HTTPS Gmail Relay HTTP " + status + ": " + sanitizeError(body)
+            );
+        } catch (Exception ex) {
+            long latencyMs = (System.nanoTime() - startNanos) / 1_000_000L;
+            return SmtpDeliveryResult.failed(
+                latencyMs,
+                true,
+                "RELAY_ERROR",
+                "HTTPS Gmail Relay request failed: " + sanitizeError(ex.getMessage())
             );
         }
     }

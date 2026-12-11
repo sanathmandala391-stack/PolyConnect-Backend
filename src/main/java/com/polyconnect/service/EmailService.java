@@ -150,7 +150,14 @@ public class EmailService {
             );
             return true;
         }
-        emailOutboxService.markRetryOrFailed(savedJob.getId(), result, result.safeErrorMessage());
+        // Synchronous OTP / immediate sends are not retried in the background because callers discard the OTP on failure.
+        com.polyconnect.dto.SmtpDeliveryResult nonRetryableResult = com.polyconnect.dto.SmtpDeliveryResult.failed(
+            result.latencyMs(),
+            false,
+            result.errorCategory(),
+            result.safeErrorMessage()
+        );
+        emailOutboxService.markRetryOrFailed(savedJob.getId(), nonRetryableResult, result.safeErrorMessage());
         log.error(
             "EMAIL_IMMEDIATE_FAILED jobId={} type={} recipient={} error={}",
             savedJob.getId(),

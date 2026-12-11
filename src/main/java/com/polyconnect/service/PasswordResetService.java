@@ -81,7 +81,7 @@ public class PasswordResetService {
         boolean sent = emailService.sendEmailAndConfirmDelivery(user.getEmail().trim(), subject, body);
         if (!sent) {
             otpStore.remove(user.getId());
-            throw new IllegalStateException("Could not deliver OTP email right now. Please verify Gmail SMTP connectivity / App Password.");
+            throw new IllegalStateException("Unable to send OTP email right now. Please try again in a moment or verify mail relay connectivity.");
         }
 
         String masked = maskEmail(user.getEmail().trim());
@@ -108,6 +108,7 @@ public class PasswordResetService {
 
         User user = userRepository.findByUsernameOrEmailWithOrg(id)
                 .or(() -> userRepository.findByUsernameOrEmailWithOrg(id.toUpperCase()))
+                .or(() -> userRepository.findByUsernameOrEmailWithOrg(id.toLowerCase()))
                 .orElseThrow(() -> new IllegalArgumentException("OTP is Invalid"));
 
         if (user.getEmail() == null || !user.getEmail().trim().equalsIgnoreCase(em)) {

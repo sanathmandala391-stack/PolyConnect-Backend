@@ -40,6 +40,9 @@ public class EmailConfig {
     @Value("${polyconnect.mail.from:}")
     private String fromEmail;
 
+    @Value("${polyconnect.mail.https-relay.url:}")
+    private String httpsRelayUrl;
+
     @Bean
     public JavaMailSender javaMailSender() {
         JavaMailSenderImpl sender = new JavaMailSenderImpl();
@@ -101,13 +104,15 @@ public class EmailConfig {
     public void logSmtpReadiness() {
         boolean hasUser = mailUsername != null && !mailUsername.isBlank();
         boolean hasPass = mailPassword != null && !mailPassword.replaceAll("\\s+", "").isBlank();
+        boolean hasRelay = httpsRelayUrl != null && !httpsRelayUrl.isBlank();
         String senderAddr = (fromEmail != null && !fromEmail.isBlank()) ? fromEmail.trim() : mailUsername;
-        if (hasUser && hasPass) {
+        if ((hasUser && hasPass) || hasRelay) {
             log.info(
-                "GMAIL_SMTP_READY host={} port={} senderConfigured={}",
+                "GMAIL_SMTP_READY host={} port={} senderConfigured={} httpsRelayConfigured={}",
                 mailHost,
                 mailPort,
-                senderAddr != null && senderAddr.contains("@")
+                senderAddr != null && senderAddr.contains("@"),
+                hasRelay
             );
         } else {
             log.warn(

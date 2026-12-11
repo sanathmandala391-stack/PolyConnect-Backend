@@ -90,4 +90,67 @@ class SmtpEmailSenderServiceTest {
         assertFalse(invalidRes.retryable());
         assertEquals("INVALID_RECIPIENT", invalidRes.errorCategory());
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void fallsBackToHttpsPort443RelayWhenSmtpPortsAreBlocked() throws Exception {
+        JavaMailSender mailSender = mock(JavaMailSender.class);
+        when(mailSender.createMimeMessage()).thenReturn(new MimeMessage(Session.getInstance(new Properties())));
+        doThrow(new MailSendException("Mail server connection failed; nested exception is: java.net.SocketTimeoutException: Connect timed out"))
+            .when(mailSender).send(any(MimeMessage.class));
+
+        java.net.http.HttpClient httpClient = mock(java.net.http.HttpClient.class);
+        java.net.http.HttpResponse<String> response = mock(java.net.http.HttpResponse.class);
+        when(response.statusCode()).thenReturn(200);
+        when(response.body()).thenReturn("{\"ok\":true,\"messageId\":\"<gas-123@gmail.com>\"}");
+        when(httpClient.send(any(java.net.http.HttpRequest.class), any(java.net.http.HttpResponse.BodyHandler.class)))
+            .thenReturn(response);
+
+        SmtpEmailSenderService service = new SmtpEmailSenderService(
+            mailSender,
+            "polyconnectsbtet2.0@gmail.com",
+            "abcdefghijklmnop",
+            "polyconnectsbtet2.0@gmail.com",
+            "POLYCONNECT SBTET",
+            "https://script.google.com/macros/s/test-deploy-id/exec",
+            "secret-key",
+            false,
+            httpClient
+        );
+
+        SmtpDeliveryResult res = service.send("student@example.com", "OTP Reset", "OTP 123456", "<p>123456</p>");
+        assertTrue(res.accepted());
+        assertEquals("<gas-123@gmail.com>", res.messageId());
+        verify(httpClient, times(1)).send(any(), any());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void usesHttpsRelayDirectlyWhenPrimaryEnabled() throws Exception {
+        JavaMailSender mailSender = mock(JavaMailSender.class);
+        java.net.http.HttpClient httpClient = mock(java.net.http.HttpClient.class);
+        java.net.http.HttpResponse<String> response = mock(java.net.http.HttpResponse.class);
+        when(response.statusCode()).thenReturn(200);
+        when(response.body()).thenReturn("{\"ok\":true,\"messageId\":\"<fast-443@gmail.com>\"}");
+        when(httpClient.send(any(java.net.http.HttpRequest.class), any(java.net.http.HttpResponse.BodyHandler.class)))
+            .thenReturn(response);
+
+        SmtpEmailSenderService service = new SmtpEmailSenderService(
+            mailSender,
+            "polyconnectsbtet2.0@gmail.com",
+            "",
+            "polyconnectsbtet2.0@gmail.com",
+            "POLYCONNECT SBTET",
+            "https://script.google.com/macros/s/test-deploy-id/exec",
+            "secret-key",
+            true,
+            httpClient
+        );
+
+        assertTrue(service.isConfigured());
+        SmtpDeliveryResult res = service.send("student@example.com", "OTP Reset", "OTP 123456", "<p>123456</p>");
+        assertTrue(res.accepted());
+        assertEquals("<fast-443@gmail.com>", res.messageId());
+        verify(mailSender, never()).send(any(MimeMessage.class));
+    }
 }
