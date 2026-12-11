@@ -106,6 +106,7 @@ public class SecurityConfig implements WebMvcConfigurer {
                 .requestMatchers(HttpMethod.GET, "/api/announcements/public").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/ping").permitAll()
                 .requestMatchers(HttpMethod.HEAD, "/api/ping").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/feedback").permitAll()
 
                 .requestMatchers("/actuator/health").permitAll()
                 .requestMatchers("/actuator/**").hasRole("ADMIN")
