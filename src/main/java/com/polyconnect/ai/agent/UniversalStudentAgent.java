@@ -5,22 +5,31 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.polyconnect.ai.rag.RagService;
 import com.polyconnect.ai.security.StudentContext;
 import com.polyconnect.ai.tools.*;
+import com.polyconnect.integration.ai.GroqChatModelFactory;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
+import dev.langchain4j.agent.tool.ToolSpecification;
+import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.data.message.ChatMessage;
+import dev.langchain4j.data.message.SystemMessage;
+import dev.langchain4j.data.message.ToolExecutionResultMessage;
+import dev.langchain4j.data.message.UserMessage;
+import dev.langchain4j.model.chat.ChatLanguageModel;
+import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
+import dev.langchain4j.model.output.Response;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.RestClient;
 
 import java.util.*;
-import java.util.concurrent.atomic.AtomicReference;
 
 @Component
 public class UniversalStudentAgent {
 
     private static final Logger log = LoggerFactory.getLogger(UniversalStudentAgent.class);
-    private static final List<Map<String, Object>> TOOL_DECLARATIONS = buildToolDeclarations();
+    private static final int MAX_TOOL_ROUNDS = 3;
+    private static final double CHAT_TEMPERATURE = 0.2;
+    private static final int CHAT_MAX_COMPLETION_TOKENS = 2048;
+    private static final List<ToolSpecification> TOOL_SPECIFICATIONS = buildToolSpecifications();
 
     private final AttendanceTools attendanceTools;
     private final ResultTools resultTools;
@@ -32,11 +41,8 @@ public class UniversalStudentAgent {
     private final StudentActionTools actionTools;
     private final RagService ragService;
 
-    private final RestClient restClient;
-    private final String apiKey;
-    private final String defaultModel;
+    private final GroqChatModelFactory groqFactory;
     private final ObjectMapper objectMapper;
-    private final AtomicReference<String> workingModelCache = new AtomicReference<>();
 
     public record AgentResponse(String replyText, List<String> toolsInvoked) {}
 
@@ -50,10 +56,8 @@ public class UniversalStudentAgent {
             AcademicTools academicTools,
             StudentActionTools actionTools,
             RagService ragService,
-            @Qualifier("aiRestClientBuilder") RestClient.Builder aiRestClientBuilder,
-            ObjectMapper objectMapper,
-            @Value("${polyconnect.gemini.api-key:}") String apiKey,
-            @Value("${polyconnect.gemini.model:gemini-3.5-flash-lite}") String defaultModel
+            GroqChatModelFactory groqFactory,
+            ObjectMapper objectMapper
     ) {
         this.attendanceTools = attendanceTools;
         this.resultTools = resultTools;
@@ -64,15 +68,7 @@ public class UniversalStudentAgent {
         this.academicTools = academicTools;
         this.actionTools = actionTools;
         this.ragService = ragService;
-
-        String envKey = System.getenv("GEMINI_API_KEY");
-        this.apiKey = (apiKey != null && !apiKey.isBlank()) ? apiKey.trim() : (envKey != null ? envKey.trim() : "");
-        this.defaultModel = (defaultModel != null && !defaultModel.isBlank()) ? defaultModel.trim() : "gemini-3.5-flash-lite";
-
-        this.restClient = aiRestClientBuilder
-                .baseUrl("https://generativelanguage.googleapis.com/v1beta")
-                .defaultHeader("User-Agent", "PolyConnect-Universal-AI-Agent")
-                .build();
+        this.groqFactory = groqFactory;
         this.objectMapper = objectMapper;
     }
 
@@ -82,14 +78,13 @@ public class UniversalStudentAgent {
 
     /**
      * Executes the user query through the Universal Agent:
-     * 1) Pre-fetches matching personal/SBTET tool context locally (~50-200ms) so Gemini answers in ONE fast round-trip instead of two.
-     * 2) Remembers the verified fast Gemini model to eliminate repeated 404 fallbacks.
+     * 1) Pre-fetches matching personal/SBTET tool context locally (~50-200ms) so Groq answers in ONE fast round-trip instead of two.
+     * 2) Uses LangChain4j OpenAiChatModel against Groq (openai/gpt-oss-120b) with tool-calling support.
      */
     public AgentResponse execute(String userMessage, String attachmentText, List<Map<String, String>> conversationHistory) {
         List<String> toolsInvoked = new ArrayList<>();
-        String effectiveKey = (this.apiKey != null && !this.apiKey.isBlank()) ? this.apiKey : System.getenv("GEMINI_API_KEY");
 
-        // Pre-fetch verified portal data for clear intents so Gemini answers in 1 round-trip instead of 2
+        // Pre-fetch verified portal data for clear intents so Groq answers in 1 round-trip instead of 2
         String contextualQuery = buildContextualQuery(userMessage, conversationHistory);
         Map<String, Object> prefetchedContext = prefetchIntentContext(contextualQuery, toolsInvoked);
 
@@ -110,148 +105,92 @@ public class UniversalStudentAgent {
 
         String effectiveUserMessage = effectiveMsgBuilder.toString();
 
-        if (effectiveKey == null || effectiveKey.isBlank()) {
+        if (!groqFactory.isConfigured()) {
             return executeOfflineFallback(contextualQuery, toolsInvoked);
         }
 
         try {
-            List<Map<String, Object>> contents = new ArrayList<>();
+            List<ChatMessage> messages = new ArrayList<>();
+            messages.add(SystemMessage.from(AgentSystemPrompt.SYSTEM_PROMPT));
 
             if (conversationHistory != null) {
                 for (Map<String, String> prev : conversationHistory) {
-                    String role = "user".equalsIgnoreCase(prev.get("role")) ? "user" : "model";
-                    contents.add(Map.of(
-                        "role", role,
-                        "parts", List.of(Map.of("text", prev.get("content")))
-                    ));
+                    if (prev == null) continue;
+                    String content = prev.get("content");
+                    if (content == null || content.isBlank()) continue;
+                    if ("user".equalsIgnoreCase(prev.get("role"))) {
+                        messages.add(UserMessage.from(content));
+                    } else {
+                        messages.add(AiMessage.from(content));
+                    }
                 }
             }
 
-            contents.add(Map.of(
-                "role", "user",
-                "parts", List.of(Map.of("text", effectiveUserMessage))
-            ));
+            messages.add(UserMessage.from(effectiveUserMessage));
 
-            Map<String, Object> generationConfig = Map.of(
-                "temperature", 0.2,
-                "maxOutputTokens", 2048
-            );
+            ChatLanguageModel chatModel = groqFactory.getModel(CHAT_TEMPERATURE, CHAT_MAX_COMPLETION_TOKENS);
 
-            Map<String, Object> requestBody = new HashMap<>();
-            requestBody.put("systemInstruction", Map.of(
-                "parts", List.of(Map.of("text", AgentSystemPrompt.SYSTEM_PROMPT))
-            ));
-            requestBody.put("contents", contents);
-            requestBody.put("generationConfig", generationConfig);
-            // Attach tool declarations only if pre-fetch didn't already satisfy the query or for actions
-            if (prefetchedContext.isEmpty()) {
-                requestBody.put("tools", List.of(Map.of("functionDeclarations", TOOL_DECLARATIONS)));
-            }
+            if (!prefetchedContext.isEmpty()) {
+                Response<AiMessage> response = chatModel.generate(messages);
+                String text = extractReplyText(response);
+                if (!text.isBlank()) {
+                    return new AgentResponse(text, toolsInvoked);
+                }
+            } else {
+                for (int round = 0; round < MAX_TOOL_ROUNDS; round++) {
+                    boolean allowTools = (round < MAX_TOOL_ROUNDS - 1);
+                    Response<AiMessage> response = allowTools
+                            ? chatModel.generate(messages, TOOL_SPECIFICATIONS)
+                            : chatModel.generate(messages);
 
-            List<String> candidateModels = buildOrderedCandidateModels();
+                    AiMessage aiMessage = response != null ? response.content() : null;
+                    if (aiMessage == null) break;
 
-            for (String model : candidateModels) {
-                try {
-                    String responseBody = restClient.post()
-                            .uri("/models/" + model + ":generateContent")
-                            .header("x-goog-api-key", effectiveKey)
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .body(requestBody)
-                            .retrieve()
-                            .body(String.class);
-
-                    if (responseBody == null) continue;
-                    workingModelCache.compareAndSet(null, model);
-
-                    JsonNode root = objectMapper.readTree(responseBody);
-                    JsonNode candidates = root.path("candidates");
-                    if (!candidates.isArray() || candidates.isEmpty()) continue;
-
-                    JsonNode parts = candidates.get(0).path("content").path("parts");
-                    if (!parts.isArray() || parts.isEmpty()) continue;
-
-                    boolean hadFunctionCall = false;
-                    for (JsonNode part : parts) {
-                        if (part.has("functionCall")) {
-                            hadFunctionCall = true;
-                            String fnName = part.path("functionCall").path("name").asText();
-                            JsonNode fnArgs = part.path("functionCall").path("args");
-                            if (!toolsInvoked.contains(fnName)) toolsInvoked.add(fnName);
-
-                            Map<String, Object> toolResult = dispatchTool(fnName, fnArgs);
-
-                            contents.add(Map.of(
-                                "role", "model",
-                                "parts", List.of(Map.of("functionCall", part.path("functionCall")))
-                            ));
-
-                            contents.add(Map.of(
-                                "role", "function",
-                                "parts", List.of(Map.of(
-                                    "functionResponse", Map.of(
-                                        "name", fnName,
-                                        "response", toolResult
-                                    )
-                                ))
-                            ));
-                        }
-                    }
-
-                    if (hadFunctionCall) {
-                        Map<String, Object> finalRequestBody = new HashMap<>();
-                        finalRequestBody.put("systemInstruction", Map.of(
-                            "parts", List.of(Map.of("text", AgentSystemPrompt.SYSTEM_PROMPT))
-                        ));
-                        finalRequestBody.put("contents", contents);
-                        finalRequestBody.put("generationConfig", generationConfig);
-
-                        String finalResponse = restClient.post()
-                                .uri("/models/" + model + ":generateContent")
-                                .header("x-goog-api-key", effectiveKey)
-                                .contentType(MediaType.APPLICATION_JSON)
-                                .body(finalRequestBody)
-                                .retrieve()
-                                .body(String.class);
-
-                        if (finalResponse != null) {
-                            JsonNode finalRoot = objectMapper.readTree(finalResponse);
-                            String finalText = extractNonThoughtText(
-                                finalRoot.path("candidates").get(0).path("content").path("parts")
-                            );
-                            if (finalText != null && !finalText.isBlank()) {
-                                return new AgentResponse(finalText, toolsInvoked);
+                    if (aiMessage.hasToolExecutionRequests()) {
+                        messages.add(aiMessage);
+                        for (ToolExecutionRequest req : aiMessage.toolExecutionRequests()) {
+                            String fnName = req.name();
+                            if (!toolsInvoked.contains(fnName)) {
+                                toolsInvoked.add(fnName);
                             }
+                            JsonNode fnArgs = parseToolArguments(req.arguments());
+                            Map<String, Object> toolResult = dispatchTool(fnName, fnArgs);
+                            String serializedResult = objectMapper.writeValueAsString(toolResult);
+                            messages.add(ToolExecutionResultMessage.from(req, serializedResult));
                         }
-                    } else {
-                        String text = extractNonThoughtText(parts);
-                        if (text != null && !text.isBlank()) {
-                            return new AgentResponse(text, toolsInvoked);
-                        }
+                        continue;
                     }
-                } catch (Exception ex) {
-                    if (model.equals(workingModelCache.get())) {
-                        workingModelCache.compareAndSet(model, null);
+
+                    String text = groqFactory.cleanReplyText(aiMessage.text());
+                    if (!text.isBlank()) {
+                        return new AgentResponse(text, toolsInvoked);
                     }
-                    log.warn("Gemini model {} encountered issue: {}", model, ex.getMessage());
+                    break;
                 }
             }
         } catch (Exception ex) {
-            log.error("Universal agent execution error: {}", ex.getMessage());
+            log.warn("Groq model {} encountered issue: {}", groqFactory.getModelName(), ex.getMessage());
         }
 
         return executeOfflineFallback(contextualQuery, toolsInvoked);
     }
 
-    private String extractNonThoughtText(JsonNode parts) {
-        if (parts == null || !parts.isArray()) return "";
-        StringBuilder sb = new StringBuilder();
-        for (JsonNode part : parts) {
-            if (part.path("thought").asBoolean(false)) continue;
-            if (part.has("text")) {
-                sb.append(part.path("text").asText(""));
-            }
+    private String extractReplyText(Response<AiMessage> response) {
+        if (response == null || response.content() == null) {
+            return "";
         }
-        return sb.toString().trim();
+        return groqFactory.cleanReplyText(response.content().text());
+    }
+
+    private JsonNode parseToolArguments(String rawArguments) {
+        if (rawArguments == null || rawArguments.isBlank()) {
+            return objectMapper.createObjectNode();
+        }
+        try {
+            return objectMapper.readTree(rawArguments);
+        } catch (Exception ex) {
+            return objectMapper.createObjectNode();
+        }
     }
 
     /**
@@ -290,22 +229,9 @@ public class UniversalStudentAgent {
         return (prevUser + " " + current).replaceAll("\\s+", " ").trim();
     }
 
-    private List<String> buildOrderedCandidateModels() {
-        LinkedHashSet<String> set = new LinkedHashSet<>();
-        String cached = workingModelCache.get();
-        if (cached != null && !cached.isBlank()) set.add(cached);
-        set.add(this.defaultModel);
-        set.add("gemini-3.5-flash-lite");
-        set.add("gemini-flash-lite-latest");
-        set.add("gemini-3.5-flash");
-        set.add("gemini-3.8-flash");
-        set.add("gemini-flash-latest");
-        return new ArrayList<>(set);
-    }
-
     /**
-     * Pre-executes read-only portal tools locally before calling Gemini so common student queries
-     * resolve in a single Gemini call instead of two sequential LLM round-trips.
+     * Pre-executes read-only portal tools locally before calling the LLM so common student queries
+     * resolve in a single LLM call instead of two sequential round-trips.
      */
     private Map<String, Object> prefetchIntentContext(String userMessage, List<String> toolsInvoked) {
         Map<String, Object> data = new LinkedHashMap<>();
@@ -440,134 +366,113 @@ public class UniversalStudentAgent {
         }
     }
 
-    private static List<Map<String, Object>> buildToolDeclarations() {
-        List<Map<String, Object>> declarations = new ArrayList<>();
+    private static ToolSpecification noArgTool(String name, String description) {
+        return ToolSpecification.builder()
+                .name(name)
+                .description(description)
+                .build();
+    }
 
-        declarations.add(Map.of(
-            "name", "getMyAttendance",
-            "description", "Retrieves the authenticated student's live official attendance percentages (Standing % and Exam Eligibility %), working days, present days, absent days, and detention risk.",
-            "parameters", Map.of("type", "OBJECT", "properties", Map.of())
+    private static List<ToolSpecification> buildToolSpecifications() {
+        List<ToolSpecification> specs = new ArrayList<>();
+
+        specs.add(noArgTool(
+                "getMyAttendance",
+                "Retrieves the authenticated student's live official attendance percentages (Standing % and Exam Eligibility %), working days, present days, absent days, and detention risk."
         ));
 
-        declarations.add(Map.of(
-            "name", "getAttendanceHistory",
-            "description", "Retrieves historical daily/monthly attendance snapshots to inspect attendance trend over time.",
-            "parameters", Map.of("type", "OBJECT", "properties", Map.of())
+        specs.add(noArgTool(
+                "getAttendanceHistory",
+                "Retrieves historical daily/monthly attendance snapshots to inspect attendance trend over time."
         ));
 
-        declarations.add(Map.of(
-            "name", "calculateAttendanceTarget",
-            "description", "Calculates exact number of classes to attend consecutively to reach a target percentage (default 75%), or how many classes can be safely missed.",
-            "parameters", Map.of(
-                "type", "OBJECT",
-                "properties", Map.of(
-                    "targetPercentage", Map.of("type", "INTEGER", "description", "Target attendance percentage, e.g. 75 or 65")
-                )
-            )
+        specs.add(ToolSpecification.builder()
+                .name("calculateAttendanceTarget")
+                .description("Calculates exact number of classes to attend consecutively to reach a target percentage (default 75%), or how many classes can be safely missed.")
+                .parameters(JsonObjectSchema.builder()
+                        .addIntegerProperty("targetPercentage", "Target attendance percentage, e.g. 75 or 65")
+                        .build())
+                .build());
+
+        specs.add(noArgTool(
+                "getMyConsolidatedResults",
+                "Retrieves student's cumulative CGPA, backlogs count, semester breakdown, and failed/latest semester subjects."
         ));
 
-        declarations.add(Map.of(
-            "name", "getMyConsolidatedResults",
-            "description", "Retrieves student's cumulative CGPA, backlogs count, semester breakdown, and failed/latest semester subjects.",
-            "parameters", Map.of("type", "OBJECT", "properties", Map.of())
+        specs.add(ToolSpecification.builder()
+                .name("getMySemesterResults")
+                .description("Retrieves student's examination marks and grades for a specific semester.")
+                .parameters(JsonObjectSchema.builder()
+                        .addStringProperty("semester", "Semester code e.g. 1SEM, 3SEM, 5SEM")
+                        .build())
+                .build());
+
+        specs.add(noArgTool(
+                "getMyHallTicket",
+                "Checks active exam schedules and hall ticket availability for the student."
         ));
 
-        declarations.add(Map.of(
-            "name", "getMySemesterResults",
-            "description", "Retrieves student's examination marks and grades for a specific semester.",
-            "parameters", Map.of(
-                "type", "OBJECT",
-                "properties", Map.of(
-                    "semester", Map.of("type", "STRING", "description", "Semester code e.g. 1SEM, 3SEM, 5SEM")
-                )
-            )
+        specs.add(noArgTool(
+                "getMyFeeStatus",
+                "Retrieves student's examination fee sessions and challan status."
         ));
 
-        declarations.add(Map.of(
-            "name", "getMyHallTicket",
-            "description", "Checks active exam schedules and hall ticket availability for the student.",
-            "parameters", Map.of("type", "OBJECT", "properties", Map.of())
+        specs.add(noArgTool(
+                "getMyNotifications",
+                "Retrieves student's unread alerts and recent portal notifications."
         ));
 
-        declarations.add(Map.of(
-            "name", "getMyFeeStatus",
-            "description", "Retrieves student's examination fee sessions and challan status.",
-            "parameters", Map.of("type", "OBJECT", "properties", Map.of())
+        specs.add(ToolSpecification.builder()
+                .name("searchSbtetCirculars")
+                .description("Searches latest official SBTET Telangana circulars, exam time tables, and notices.")
+                .parameters(JsonObjectSchema.builder()
+                        .addStringProperty("query", "Search keyword e.g. exam fee, timetable, results")
+                        .build())
+                .build());
+
+        specs.add(noArgTool(
+                "getMyProfile",
+                "Retrieves the authenticated student's verified college, branch, scheme, PIN, semester, and academic summary."
         ));
 
-        declarations.add(Map.of(
-            "name", "getMyNotifications",
-            "description", "Retrieves student's unread alerts and recent portal notifications.",
-            "parameters", Map.of("type", "OBJECT", "properties", Map.of())
-        ));
+        specs.add(ToolSpecification.builder()
+                .name("getDiplomaCurriculumGuidance")
+                .description("Retrieves SBTET C21/C24 curriculum standards and board exam writing guidance.")
+                .parameters(JsonObjectSchema.builder()
+                        .addStringProperty("subjectCode", "Subject code or name")
+                        .addStringProperty("topic", "Academic topic")
+                        .build())
+                .build());
 
-        declarations.add(Map.of(
-            "name", "searchSbtetCirculars",
-            "description", "Searches latest official SBTET Telangana circulars, exam time tables, and notices.",
-            "parameters", Map.of(
-                "type", "OBJECT",
-                "properties", Map.of(
-                    "query", Map.of("type", "STRING", "description", "Search keyword e.g. exam fee, timetable, results")
-                )
-            )
-        ));
+        specs.add(ToolSpecification.builder()
+                .name("createStudentComplaint")
+                .description("Submits an official academic complaint or grievance to the student's Department HOD. Only call when student explicitly asks to submit a complaint.")
+                .parameters(JsonObjectSchema.builder()
+                        .addStringProperty("subject", "Complaint subject")
+                        .addStringProperty("description", "Complaint details")
+                        .required("subject", "description")
+                        .build())
+                .build());
 
-        declarations.add(Map.of(
-            "name", "getMyProfile",
-            "description", "Retrieves the authenticated student's verified college, branch, scheme, PIN, semester, and academic summary.",
-            "parameters", Map.of("type", "OBJECT", "properties", Map.of())
-        ));
+        specs.add(ToolSpecification.builder()
+                .name("requestHodMeeting")
+                .description("Files an appointment request with the student's Department HOD.")
+                .parameters(JsonObjectSchema.builder()
+                        .addStringProperty("reason", "Reason for meeting with HOD")
+                        .required("reason")
+                        .build())
+                .build());
 
-        declarations.add(Map.of(
-            "name", "getDiplomaCurriculumGuidance",
-            "description", "Retrieves SBTET C21/C24 curriculum standards and board exam writing guidance.",
-            "parameters", Map.of(
-                "type", "OBJECT",
-                "properties", Map.of(
-                    "subjectCode", Map.of("type", "STRING", "description", "Subject code or name"),
-                    "topic", Map.of("type", "STRING", "description", "Academic topic")
-                )
-            )
-        ));
+        specs.add(ToolSpecification.builder()
+                .name("searchSbtetRegulations")
+                .description("Searches real fetched SBTET circulars, portal announcements, student notifications, certificate updates, and exam sessions. Never invent rules outside these chunks.")
+                .parameters(JsonObjectSchema.builder()
+                        .addStringProperty("query", "Keywords to search inside live SBTET circulars, announcements, and notifications")
+                        .required("query")
+                        .build())
+                .build());
 
-        declarations.add(Map.of(
-            "name", "createStudentComplaint",
-            "description", "Submits an official academic complaint or grievance to the student's Department HOD. Only call when student explicitly asks to submit a complaint.",
-            "parameters", Map.of(
-                "type", "OBJECT",
-                "properties", Map.of(
-                    "subject", Map.of("type", "STRING", "description", "Complaint subject"),
-                    "description", Map.of("type", "STRING", "description", "Complaint details")
-                ),
-                "required", List.of("subject", "description")
-            )
-        ));
-
-        declarations.add(Map.of(
-            "name", "requestHodMeeting",
-            "description", "Files an appointment request with the student's Department HOD.",
-            "parameters", Map.of(
-                "type", "OBJECT",
-                "properties", Map.of(
-                    "reason", Map.of("type", "STRING", "description", "Reason for meeting with HOD")
-                ),
-                "required", List.of("reason")
-            )
-        ));
-
-        declarations.add(Map.of(
-            "name", "searchSbtetRegulations",
-            "description", "Searches real fetched SBTET circulars, portal announcements, student notifications, certificate updates, and exam sessions. Never invent rules outside these chunks.",
-            "parameters", Map.of(
-                "type", "OBJECT",
-                "properties", Map.of(
-                    "query", Map.of("type", "STRING", "description", "Keywords to search inside live SBTET circulars, announcements, and notifications")
-                ),
-                "required", List.of("query")
-            )
-        ));
-
-        return Collections.unmodifiableList(declarations);
+        return Collections.unmodifiableList(specs);
     }
 
     private AgentResponse executeOfflineFallback(String userMessage, List<String> toolsInvoked) {

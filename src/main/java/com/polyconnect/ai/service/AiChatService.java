@@ -160,7 +160,7 @@ public class AiChatService {
             String content = item.get("content");
             if (content == null || content.isBlank()) continue;
             clean.add(Map.of(
-                "role", "user".equalsIgnoreCase(role) ? "user" : "model",
+                "role", "user".equalsIgnoreCase(role) ? "user" : "assistant",
                 "content", content.length() > 400 ? content.substring(0, 400) : content
             ));
         }

@@ -71,7 +71,7 @@ public class DoubtService {
 
     /**
      * Calls the external AI solver BEFORE opening a database transaction so HikariCP connections
-     * are never held across multi-second Gemini API network calls (eliminates connection leaks).
+     * are never held across multi-second LLM API network calls (eliminates connection leaks).
      */
     public Doubt askDoubt(Doubt doubtInput, User student) {
         Doubt doubt = new Doubt();

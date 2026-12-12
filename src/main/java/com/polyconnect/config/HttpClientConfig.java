@@ -11,7 +11,7 @@ import java.time.Duration;
 
 /**
  * Shared pooled HTTP/2 client configuration with strict connect & read timeouts
- * to prevent external SBTET or Gemini API stalls from exhausting Tomcat/Hikari threads.
+ * to prevent external SBTET or AI API stalls from exhausting Tomcat/Hikari threads.
  */
 @Configuration
 public class HttpClientConfig {

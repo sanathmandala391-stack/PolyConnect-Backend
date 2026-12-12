@@ -33,7 +33,7 @@ import java.util.regex.Pattern;
 
 /**
  * Automated TG SBTET Circular Intelligence:
- * Monitors active circulars, downloads and parses official PDFs, summarizes via Gemini AI,
+ * Monitors active circulars, downloads and parses official PDFs, summarizes via Groq LLM,
  * detects Timetable & Examination Fee deadlines, and dispatches OneAlert + Email notifications.
  */
 @Service
@@ -171,7 +171,7 @@ public class CircularIntelligenceService {
             boolean isFeeDeadline = DEADLINE_PATTERN.matcher(combined).find();
             String extractedDeadline = extractDeadlineDate(combined);
 
-            // 2. Summarize via Gemini AI (or clean deterministic fallback)
+            // 2. Summarize via Groq LLM (or clean deterministic fallback)
             String summary = aiClient.summarizeCircular(title, type, pdfText);
 
             CircularIntelligenceLog entry = new CircularIntelligenceLog();
