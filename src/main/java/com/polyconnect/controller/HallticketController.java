@@ -20,8 +20,10 @@ public class HallticketController {
 
     @GetMapping("/exam-months")
     public ResponseEntity<JsonNode> getExamMonths(
-            @RequestParam(defaultValue = "1") int studentTypeId) {
-        return ResponseEntity.ok(hallticketService.getExamMonths(studentTypeId));
+            @RequestParam(required = false) Integer studentTypeId,
+            @RequestParam(required = false) String examType) {
+        int resolvedType = HallticketService.resolveStudentTypeId(studentTypeId, examType);
+        return ResponseEntity.ok(hallticketService.getExamMonths(resolvedType));
     }
 
     @GetMapping("/view")
@@ -29,7 +31,9 @@ public class HallticketController {
             @RequestParam String pin,
             @RequestParam(defaultValue = "123") String dob, // SBTET seems to accept a placeholder here
             @RequestParam int emyr,
-            @RequestParam(defaultValue = "1") int studentTypeId) {
-        return ResponseEntity.ok(hallticketService.getHallticket(pin, dob, emyr, studentTypeId));
+            @RequestParam(required = false) Integer studentTypeId,
+            @RequestParam(required = false) String examType) {
+        int resolvedType = HallticketService.resolveStudentTypeId(studentTypeId, examType);
+        return ResponseEntity.ok(hallticketService.getHallticket(pin, dob, emyr, resolvedType));
     }
 }

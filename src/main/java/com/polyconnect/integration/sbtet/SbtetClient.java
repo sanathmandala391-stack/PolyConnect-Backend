@@ -594,8 +594,7 @@ private Map<String, Object> processMidResultsJson(JsonNode rootNode) {
         } catch (SbtetServiceException ex) {
             throw ex;
         } catch (Exception ex) {
-            
-            throw new SbtetServiceException("SBTET exam month/year service is temporarily unavailable: " + ex.getMessage());
+            throw new SbtetServiceException("SBTET exam month/year service is temporarily unavailable.");
         }
     }
 
@@ -726,21 +725,80 @@ private Map<String, Object> processMidResultsJson(JsonNode rootNode) {
 
     public String getCurrentAcademicYear() {
         try {
+            return getCurrentAcademicYearLiveOrThrow();
+        } catch (Exception ex) {
+            // Fallback default if live API fails
+            return "2026-27";
+        }
+    }
+
+    /**
+     * Fetches current Academic Year from SBTET without swallowing outages, allowing callers
+     * to distinguish live values from offline snapshots.
+     */
+    public String getCurrentAcademicYearLiveOrThrow() {
+        try {
             String rawResponse = restClient.get()
                     .uri("/AdminService/GetCurrentAcademicYear")
                     .retrieve()
                     .body(String.class);
-            if (rawResponse != null && !rawResponse.isBlank()) {
-                JsonNode rootNode = parseDoubleEncodedJson(rawResponse);
-                JsonNode tableNode = rootNode.path("Table");
-                if (tableNode.isArray() && !tableNode.isEmpty()) {
-                    return tableNode.get(0).path("AcademicYear").asText("2026-27");
+            if (rawResponse == null || rawResponse.isBlank()) {
+                throw new SbtetServiceException("Empty response from SBTET GetCurrentAcademicYear service.");
+            }
+            JsonNode rootNode = parseDoubleEncodedJson(rawResponse);
+            JsonNode tableNode = rootNode.path("Table");
+            if (tableNode.isArray() && !tableNode.isEmpty()) {
+                String year = tableNode.get(0).path("AcademicYear").asText("").trim();
+                if (!year.isEmpty()) {
+                    return year;
                 }
             }
+            throw new SbtetServiceException("SBTET GetCurrentAcademicYear returned no rows.");
+        } catch (SbtetServiceException ex) {
+            throw ex;
         } catch (Exception ex) {
-            // Fallback default if live API fails
+            throw new SbtetServiceException("SBTET GetCurrentAcademicYear service is temporarily unavailable.");
         }
-        return "2026-27";
+    }
+
+    /**
+     * Fetches website visitor counter from SBTET.
+     */
+    public JsonNode getWebsiteVisitorCount() {
+        try {
+            String rawResponse = restClient.get()
+                    .uri("/PreExamination/GetWebSiteVisiterCount")
+                    .retrieve()
+                    .body(String.class);
+            if (rawResponse == null || rawResponse.isBlank()) {
+                throw new SbtetServiceException("Empty response from SBTET visitor count service.");
+            }
+            return parseDoubleEncodedJson(rawResponse);
+        } catch (SbtetServiceException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new SbtetServiceException("SBTET visitor count service is temporarily unavailable.");
+        }
+    }
+
+    /**
+     * Fetches homepage student services counters from SBTET.
+     */
+    public JsonNode getStudentServicesCounts() {
+        try {
+            String rawResponse = restClient.get()
+                    .uri("/PreExamination/GetStudentServicesCounts")
+                    .retrieve()
+                    .body(String.class);
+            if (rawResponse == null || rawResponse.isBlank()) {
+                throw new SbtetServiceException("Empty response from SBTET student services count service.");
+            }
+            return parseDoubleEncodedJson(rawResponse);
+        } catch (SbtetServiceException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new SbtetServiceException("SBTET student services count service is temporarily unavailable.");
+        }
     }
     // ============================================================
 // ADD THIS METHOD INTO YOUR EXISTING SbtetClient CLASS

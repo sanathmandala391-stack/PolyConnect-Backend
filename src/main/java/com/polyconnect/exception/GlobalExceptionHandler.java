@@ -113,9 +113,12 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(SbtetServiceException.class)
     public ResponseEntity<Map<String, Object>> handleSbtetException(SbtetServiceException ex) {
+        String message = (ex.getMessage() != null && !ex.getMessage().isBlank())
+                ? ex.getMessage()
+                : "SBTET service is temporarily unavailable.";
         Map<String, Object> body = new HashMap<>();
         body.put("success", false);
-        body.put("message", "SBTET result service is temporarily unavailable.");
+        body.put("message", message);
         body.put("timestamp", LocalDateTime.now());
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(body);
     }

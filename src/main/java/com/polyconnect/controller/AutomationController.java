@@ -2,6 +2,8 @@ package com.polyconnect.controller;
 
 import com.polyconnect.service.AttendanceAutomationService;
 import com.polyconnect.service.ResultAutomationService;
+import com.polyconnect.service.SbtetResilienceSyncService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -14,6 +16,9 @@ public class AutomationController {
 
     private final AttendanceAutomationService attendanceAutomationService;
     private final ResultAutomationService resultAutomationService;
+
+    @Autowired(required = false)
+    private SbtetResilienceSyncService sbtetResilienceSyncService;
 
     @Value("${polyconnect.automation.secret:${automation.secret:}}")
     private String automationSecret;
@@ -54,6 +59,20 @@ public class AutomationController {
                 resultAutomationService.detectAndPrepareResultEmails(sendLatestOnFirstScan, sendDirect);
 
         return ResponseEntity.ok(summary);
+    }
+
+    @PostMapping("/sbtet-sync")
+    public ResponseEntity<?> runGlobalSbtetSnapshotSync(
+            @RequestHeader(value = "X-Automation-Secret", required = false) String headerSecret,
+            @RequestParam(value = "secret", required = false) String paramSecret) {
+
+        ResponseEntity<?> authError = verifySecret(headerSecret, paramSecret);
+        if (authError != null) return authError;
+
+        if (sbtetResilienceSyncService == null) {
+            return ResponseEntity.ok(Map.of("status", "UNAVAILABLE"));
+        }
+        return ResponseEntity.ok(sbtetResilienceSyncService.syncAllGlobalFeeds());
     }
 
     private ResponseEntity<?> verifySecret(String headerSecret, String paramSecret) {

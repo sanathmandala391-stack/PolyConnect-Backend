@@ -6,7 +6,9 @@
     import com.polyconnect.entity.SbtetScheme;
     import com.polyconnect.entity.SbtetSemester;
     import com.polyconnect.service.SbtetCircularService;
+    import com.polyconnect.service.SbtetResilienceSyncService;
     import com.polyconnect.service.SbtetResultService;
+    import com.polyconnect.service.SbtetSnapshotService;
     import com.polyconnect.service.SyncStatusService;
     import org.springframework.beans.factory.annotation.Autowired;
     import org.springframework.http.ResponseEntity;
@@ -31,6 +33,12 @@
 
         @Autowired(required = false)
         private com.polyconnect.repository.StudentRepository studentRepository;
+
+        @Autowired(required = false)
+        private SbtetSnapshotService snapshotService;
+
+        @Autowired(required = false)
+        private SbtetResilienceSyncService resilienceSyncService;
 
         public SbtetController(SbtetResultService resultService, SbtetCircularService circularService) {
             this.resultService = resultService;
@@ -125,5 +133,49 @@
         @GetMapping("/discovery/live-schemes")
         public ResponseEntity<JsonNode> getLiveSchemes() {
             return ResponseEntity.ok(resultService.getLiveSchemeDiscovery());
+        }
+
+        @GetMapping("/discovery/live-exam-types")
+        public ResponseEntity<JsonNode> getLiveExamTypes() {
+            return ResponseEntity.ok(resultService.getLiveExamTypeDiscovery());
+        }
+
+        @GetMapping("/visitor-count")
+        public ResponseEntity<JsonNode> getVisitorCount() {
+            return ResponseEntity.ok(resultService.getWebsiteVisitorCount());
+        }
+
+        @GetMapping("/service-counts")
+        public ResponseEntity<JsonNode> getServiceCounts() {
+            return ResponseEntity.ok(resultService.getStudentServicesCounts());
+        }
+
+        @GetMapping("/resilience/status")
+        public ResponseEntity<Map<String, Object>> getResilienceStatus() {
+            Map<String, Object> status = new HashMap<>();
+            status.put("lastSyncedAt", syncStatusService != null ? syncStatusService.getLastSyncTimestamp() : null);
+            status.put("totalSnapshotsStored", snapshotService != null ? snapshotService.countSnapshots() : 0L);
+            if (snapshotService != null) {
+                Map<String, Long> counts = new HashMap<>();
+                for (String key : List.of(
+                        "CIRCULARS", "HALLTICKET_MONTHS", "HALLTICKET_VIEW",
+                        "FEE_MONTHS", "FEE_CHALLANS", "FEE_CHALLAN_DETAILS",
+                        "CONSOLIDATED_RESULTS", "SEMESTER_RESULTS", "MID_RESULTS",
+                        "ATTENDANCE_REPORT", "VISITOR_COUNT", "SERVICE_COUNTS",
+                        "COURSE_ACADEMIC_YEAR", "COURSE_SUMMARY"
+                )) {
+                    counts.put(key, snapshotService.countSnapshotsByEndpoint(key));
+                }
+                status.put("snapshotsByEndpoint", counts);
+            }
+            return ResponseEntity.ok(status);
+        }
+
+        @PostMapping("/resilience/sync")
+        public ResponseEntity<Map<String, Object>> triggerResilienceSync() {
+            if (resilienceSyncService == null) {
+                return ResponseEntity.ok(Map.of("status", "UNAVAILABLE"));
+            }
+            return ResponseEntity.ok(resilienceSyncService.syncAllGlobalFeeds());
         }
     }

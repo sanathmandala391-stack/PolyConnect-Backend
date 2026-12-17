@@ -12,7 +12,11 @@ public interface CollegeCourseRepository extends JpaRepository<CollegeCourse, Lo
 
     List<CollegeCourse> findByBranchCodeAndAcademicYearOrderByCollegeNameAsc(String branchCode, String academicYear);
 
+    List<CollegeCourse> findByBranchCodeOrderByCollegeNameAsc(String branchCode);
+
     List<CollegeCourse> findByCollegeCodeAndAcademicYearOrderByCourseNameAsc(String collegeCode, String academicYear);
+
+    List<CollegeCourse> findByCollegeCodeOrderByCourseNameAsc(String collegeCode);
 
     long countByBranchCodeAndAcademicYear(String branchCode, String academicYear);
 

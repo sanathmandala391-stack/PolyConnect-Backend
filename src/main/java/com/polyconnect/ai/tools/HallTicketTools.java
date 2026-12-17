@@ -33,17 +33,31 @@ public class HallTicketTools {
         res.put("scheme", student.getSchemeCode());
         res.put("semester", student.getCurrentSemester());
 
-        try {
-            // Check active examination months first
-            JsonNode months = hallticketService.getExamMonths(1); // 1 = Regular
-            res.put("activeExamSessions", months);
+        JsonNode regularMonths = safeGetExamMonths(HallticketService.STUDENT_TYPE_REGULAR);
+        JsonNode supplementaryMonths = safeGetExamMonths(HallticketService.STUDENT_TYPE_SUPPLEMENTARY);
+
+        if (regularMonths != null || supplementaryMonths != null) {
+            if (regularMonths != null) {
+                res.put("activeExamSessions", regularMonths);
+            }
+            if (supplementaryMonths != null) {
+                res.put("supplementaryExamSessions", supplementaryMonths);
+            }
             res.put("status", "AVAILABLE");
-            res.put("instructions", "Hall tickets can be downloaded directly from the Hall Tickets section using your PIN and Date of Birth.");
-        } catch (Exception ex) {
+            res.put("instructions", "Regular and Supplementary/Backlog hall tickets can be downloaded directly from the Hall Tickets section using your PIN.");
+        } else {
             res.put("status", "CHECK_PORTAL");
             res.put("message", "SBTET examination schedule is currently updating. Please check the Hall Ticket page.");
         }
 
         return res;
+    }
+
+    private JsonNode safeGetExamMonths(int studentTypeId) {
+        try {
+            return hallticketService.getExamMonths(studentTypeId);
+        } catch (Exception ex) {
+            return null;
+        }
     }
 }

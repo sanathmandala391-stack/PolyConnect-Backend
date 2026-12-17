@@ -41,6 +41,9 @@ public class ResultAutomationService {
     @Autowired(required = false)
     private DiplomaProgressService diplomaProgressService;
 
+    @Autowired(required = false)
+    private SbtetSnapshotService snapshotService;
+
     @Value("${polyconnect.portal.frontend-url:https://polyconnect-two.vercel.app}")
     private String frontendUrl;
 
@@ -244,6 +247,13 @@ public class ResultAutomationService {
                 List<Map<String, Object>> semBreakdown = castList(consolidated.get("semesterBreakdown"));
 
                 if (!reportList.isEmpty()) {
+                    if (snapshotService != null) {
+                        snapshotService.saveValue(
+                                SbtetResultService.SNAPSHOT_CONSOLIDATED_RESULTS,
+                                SbtetSnapshotService.normalizeKeyPart(pin),
+                                consolidated
+                        );
+                    }
                     // Sync Student CGPA & active backlogs cleanly
                     Double cgpaVal = parseDoubleObj(cgpaInfo.get("cgpa"));
                     int backlogs = countActiveBacklogs(reportList);
@@ -344,6 +354,14 @@ public class ResultAutomationService {
                         Object rawReport = semRes.get("studentWiseReport");
                         List<Map<String, Object>> semSubjects = toMapList(rawReport);
                         if (!semSubjects.isEmpty()) {
+                            if (snapshotService != null) {
+                                snapshotService.saveValue(
+                                        SbtetResultService.SNAPSHOT_SEMESTER_RESULTS,
+                                        SbtetResultService.buildSemesterKey(
+                                                latestSession.getSbtetId(), pin, schemeId, semYearId, 1),
+                                        semRes
+                                );
+                            }
                             Map<String, Object> info = toMap(semRes.get("studentInfo"));
                             Map<String, Object> sgpaInfo = toMap(semRes.get("studentSGPACGPAInfo"));
                             Map<String, Object> totalInfo = toMap(semRes.get("studentSubjectTotal"));
@@ -394,25 +412,30 @@ public class ResultAutomationService {
 
     private List<String> syncLiveExamSessionsSafe() {
         List<String> discovered = new ArrayList<>();
-        try {
-            JsonNode node = sbtetClient.getExamMonthYear(1);
-            JsonNode rows = node.has("Table1") ? node.path("Table1") : (node.has("Table") ? node.path("Table") : node);
-            if (rows != null && rows.isArray()) {
-                for (JsonNode row : rows) {
-                    int id = row.path("Id").asInt(row.path("ExamMonthYearId").asInt(0));
-                    String label = row.path("ExamYearMonth").asText(row.path("ExamMonthYear").asText("")).trim();
-                    if (id > 0 && !label.isEmpty() && examMonthYearRepository.findBySbtetId(id).isEmpty()) {
-                        SbtetExamMonthYear created = new SbtetExamMonthYear();
-                        created.setSbtetId(id);
-                        created.setExamYearMonth(label);
-                        created.setActive(true);
-                        examMonthYearRepository.save(created);
-                        discovered.add(label + " (#" + id + ")");
+        for (int studentTypeId : new int[]{1, 2}) {
+            try {
+                JsonNode node = sbtetClient.getExamMonthYear(studentTypeId);
+                if (snapshotService != null && node != null && node.path("Table1").isArray() && !node.path("Table1").isEmpty()) {
+                    snapshotService.saveValue("FEE_MONTHS", String.valueOf(studentTypeId), node);
+                }
+                JsonNode rows = node.has("Table1") ? node.path("Table1") : (node.has("Table") ? node.path("Table") : node);
+                if (rows != null && rows.isArray()) {
+                    for (JsonNode row : rows) {
+                        int id = row.path("Id").asInt(row.path("ExamMonthYearId").asInt(0));
+                        String label = row.path("ExamYearMonth").asText(row.path("ExamMonthYear").asText("")).trim();
+                        if (id > 0 && !label.isEmpty() && examMonthYearRepository.findBySbtetId(id).isEmpty()) {
+                            SbtetExamMonthYear created = new SbtetExamMonthYear();
+                            created.setSbtetId(id);
+                            created.setExamYearMonth(label);
+                            created.setActive(true);
+                            examMonthYearRepository.save(created);
+                            discovered.add(label + " (#" + id + ")");
+                        }
                     }
                 }
+            } catch (Exception e) {
+                log.debug("Could not refresh ExamMonthYear (type {}) from SBTET: {}", studentTypeId, e.getMessage());
             }
-        } catch (Exception e) {
-            log.debug("Could not refresh ExamMonthYear discovery list from SBTET: {}", e.getMessage());
         }
         return discovered;
     }

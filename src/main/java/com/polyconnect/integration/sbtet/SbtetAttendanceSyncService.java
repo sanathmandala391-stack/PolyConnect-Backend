@@ -10,9 +10,12 @@ import com.polyconnect.repository.AttendanceHistoryRepository;
 import com.polyconnect.repository.AttendanceRepository;
 import com.polyconnect.repository.NotificationRepository;
 import com.polyconnect.repository.StudentRepository;
+import com.polyconnect.service.SbtetResultService;
+import com.polyconnect.service.SbtetSnapshotService;
 import com.polyconnect.service.SyncStatusService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -44,6 +47,9 @@ public class SbtetAttendanceSyncService {
 
     // Coalesces simultaneous requests for the exact same student PIN (e.g. parallel dashboard/attendance calls)
     private final ConcurrentHashMap<String, Object> pinLocks = new ConcurrentHashMap<>();
+
+    @Autowired(required = false)
+    private SbtetSnapshotService snapshotService;
 
     public SbtetAttendanceSyncService(
             ObjectMapper objectMapper,
@@ -105,6 +111,13 @@ public class SbtetAttendanceSyncService {
 
             // Network HTTP call executes OUTSIDE transaction boundary
             Map<String, Object> data = sbtetClient.getAttendanceReport(student.getPin());
+            if (snapshotService != null && data != null) {
+                snapshotService.saveValue(
+                        SbtetResultService.SNAPSHOT_ATTENDANCE_REPORT,
+                        SbtetSnapshotService.normalizeKeyPart(student.getPin()),
+                        data
+                );
+            }
 
             return transactionTemplate.execute(status -> persistSyncedAttendance(student, data));
         }

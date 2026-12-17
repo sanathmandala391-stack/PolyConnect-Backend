@@ -1,5 +1,6 @@
 package com.polyconnect.service;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.polyconnect.config.CacheConfig;
 import com.polyconnect.entity.CollegeCourse;
@@ -9,6 +10,9 @@ import com.polyconnect.repository.CollegeCourseRepository;
 import com.polyconnect.repository.CourseRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
@@ -21,10 +25,18 @@ import java.util.Map;
 public class CourseService {
 
     private static final Logger log = LoggerFactory.getLogger(CourseService.class);
+    private static final String SNAPSHOT_ACAD_YEAR = "COURSE_ACADEMIC_YEAR";
+    private static final String SNAPSHOT_COLLEGE_SUMMARY = "COURSE_SUMMARY";
 
     private final SbtetClient sbtetClient;
     private final CourseRepository courseRepository;
     private final CollegeCourseRepository collegeCourseRepository;
+
+    @Autowired(required = false)
+    private SbtetSnapshotService snapshotService;
+
+    @Autowired(required = false)
+    private CacheManager cacheManager;
 
     public CourseService(SbtetClient sbtetClient,
             CourseRepository courseRepository,
@@ -32,6 +44,11 @@ public class CourseService {
         this.sbtetClient = sbtetClient;
         this.courseRepository = courseRepository;
         this.collegeCourseRepository = collegeCourseRepository;
+    }
+
+    /** Optional hook for unit tests verifying persistent snapshot integration. */
+    public void setSnapshotService(SbtetSnapshotService snapshotService) {
+        this.snapshotService = snapshotService;
     }
 
     // ---------------------------------------------------------
@@ -224,53 +241,125 @@ public class CourseService {
     @Cacheable(cacheNames = CacheConfig.COLLEGE_COURSES_CACHE, key = "'branch_' + #branchCode + '_' + #academicYear")
     @Transactional(readOnly = true)
     public List<CollegeCourse> getCollegesForBranch(String branchCode, String academicYear) {
-        return collegeCourseRepository.findByBranchCodeAndAcademicYearOrderByCollegeNameAsc(branchCode, academicYear);
+        List<CollegeCourse> exact = collegeCourseRepository
+                .findByBranchCodeAndAcademicYearOrderByCollegeNameAsc(branchCode, academicYear);
+        if (exact != null && !exact.isEmpty()) {
+            return exact;
+        }
+        return collegeCourseRepository.findByBranchCodeOrderByCollegeNameAsc(branchCode);
     }
 
     @Cacheable(cacheNames = CacheConfig.COLLEGE_COURSES_CACHE, key = "'college_' + #collegeCode + '_' + #academicYear")
     @Transactional(readOnly = true)
     public List<CollegeCourse> getCoursesForCollege(String collegeCode, String academicYear) {
-        return collegeCourseRepository.findByCollegeCodeAndAcademicYearOrderByCourseNameAsc(collegeCode, academicYear);
+        List<CollegeCourse> exact = collegeCourseRepository
+                .findByCollegeCodeAndAcademicYearOrderByCourseNameAsc(collegeCode, academicYear);
+        if (exact != null && !exact.isEmpty()) {
+            return exact;
+        }
+        return collegeCourseRepository.findByCollegeCodeOrderByCourseNameAsc(collegeCode);
     }
 
-    @Cacheable(cacheNames = CacheConfig.SBTET_DISCOVERY_CACHE, key = "'academicYear'")
     public String getCurrentAcademicYearLive() {
-        return sbtetClient.getCurrentAcademicYear();
+        Cache cache = cacheManager != null ? cacheManager.getCache(CacheConfig.SBTET_DISCOVERY_CACHE) : null;
+        if (cache != null) {
+            String cached = cache.get("academicYear", String.class);
+            if (cached != null && !cached.isBlank()) {
+                return cached;
+            }
+        }
+        try {
+            String year = sbtetClient.getCurrentAcademicYearLiveOrThrow();
+            if (year != null && !year.isBlank()) {
+                if (snapshotService != null) {
+                    snapshotService.saveValue(SNAPSHOT_ACAD_YEAR, "default", Map.of("academicYear", year));
+                }
+                if (cache != null) {
+                    cache.put("academicYear", year);
+                }
+                return year;
+            }
+        } catch (RuntimeException ex) {
+            log.warn("SBTET academic year lookup failed ({}); serving stored snapshot.", ex.getMessage());
+        }
+        if (snapshotService != null) {
+            var stored = snapshotService.loadMap(SNAPSHOT_ACAD_YEAR, "default");
+            if (stored.isPresent()) {
+                Object val = stored.get().get("academicYear");
+                if (val != null && !val.toString().isBlank()) {
+                    return val.toString();
+                }
+            }
+        }
+        return "2026-27";
     }
 
-    @Cacheable(cacheNames = CacheConfig.SBTET_DISCOVERY_CACHE, key = "'collegeSummary'")
     public List<Map<String, Object>> getCollegeSummary() {
-        JsonNode table = sbtetClient.getCollegeSummary();
-        List<Map<String, Object>> summary = new java.util.ArrayList<>();
-
-        int totalColleges = 0;
-        int totalIntake = 0;
-
-        if (table.isArray()) {
-            for (JsonNode node : table) {
-                String typeName = node.path("TypeName").asText("");
-                int collegeCount = node.path("CollegeCount").asInt(0);
-                int intake = node.path("TotalIntake").asInt(0);
-
-                Map<String, Object> row = new java.util.LinkedHashMap<>();
-                row.put("typeName", typeName);
-                row.put("collegeCount", collegeCount);
-                row.put("totalIntake", intake);
-                summary.add(row);
-
-                totalColleges += collegeCount;
-                totalIntake += intake;
+        Cache cache = cacheManager != null ? cacheManager.getCache(CacheConfig.SBTET_DISCOVERY_CACHE) : null;
+        if (cache != null) {
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> cached = cache.get("collegeSummary", List.class);
+            if (cached != null && !cached.isEmpty()) {
+                return cached;
             }
         }
 
-        // Add the computed Total row (SBTET's raw API doesn't send one — the real
-        // site's UI computes it client-side from the three type rows, same as here).
-        Map<String, Object> totalRow = new java.util.LinkedHashMap<>();
-        totalRow.put("typeName", "Total");
-        totalRow.put("collegeCount", totalColleges);
-        totalRow.put("totalIntake", totalIntake);
-        summary.add(totalRow);
+        RuntimeException upstreamFailure = null;
+        try {
+            JsonNode table = sbtetClient.getCollegeSummary();
+            if (table != null && table.isArray() && !table.isEmpty()) {
+                List<Map<String, Object>> summary = new java.util.ArrayList<>();
+                int totalColleges = 0;
+                int totalIntake = 0;
 
-        return summary;
+                for (JsonNode node : table) {
+                    String typeName = node.path("TypeName").asText("");
+                    int collegeCount = node.path("CollegeCount").asInt(0);
+                    int intake = node.path("TotalIntake").asInt(0);
+
+                    Map<String, Object> row = new java.util.LinkedHashMap<>();
+                    row.put("typeName", typeName);
+                    row.put("collegeCount", collegeCount);
+                    row.put("totalIntake", intake);
+                    summary.add(row);
+
+                    totalColleges += collegeCount;
+                    totalIntake += intake;
+                }
+
+                Map<String, Object> totalRow = new java.util.LinkedHashMap<>();
+                totalRow.put("typeName", "Total");
+                totalRow.put("collegeCount", totalColleges);
+                totalRow.put("totalIntake", totalIntake);
+                summary.add(totalRow);
+
+                if (snapshotService != null) {
+                    snapshotService.saveValue(SNAPSHOT_COLLEGE_SUMMARY, "default", summary);
+                }
+                if (cache != null) {
+                    cache.put("collegeSummary", summary);
+                }
+                return summary;
+            }
+        } catch (RuntimeException ex) {
+            upstreamFailure = ex;
+            log.warn("SBTET GetCollegeSummary failed ({}); serving stored snapshot.", ex.getMessage());
+        }
+
+        if (snapshotService != null) {
+            var stored = snapshotService.loadValue(
+                    SNAPSHOT_COLLEGE_SUMMARY,
+                    "default",
+                    new TypeReference<List<Map<String, Object>>>() {
+                    });
+            if (stored.isPresent() && !stored.get().isEmpty()) {
+                return stored.get();
+            }
+        }
+
+        if (upstreamFailure != null) {
+            throw upstreamFailure;
+        }
+        return List.of();
     }
 }
