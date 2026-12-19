@@ -68,6 +68,28 @@ public class EmailService {
      * on the bounded emailExecutor so HTTP request threads never block on SMTP sockets.
      */
     public boolean sendEmail(String to, String subject, String textContent, String htmlContent, String emailType) {
+        String safeText = (textContent != null && !textContent.isBlank()) ? textContent : subject;
+        String safeHtml = (htmlContent != null && !htmlContent.isBlank())
+            ? htmlContent
+            : emailTemplateService.renderGeneralNotificationHtml(subject, safeText);
+        return enqueueAndDispatchAsync(to, subject, safeText, safeHtml, emailType);
+    }
+
+    /**
+     * Queues and dispatches a plain-text-only email (no HTML styling or bold tags).
+     */
+    public boolean sendPlainTextEmail(String to, String subject, String textContent, String emailType) {
+        String safeText = (textContent != null && !textContent.isBlank()) ? textContent : subject;
+        return enqueueAndDispatchAsync(to, subject, safeText, null, emailType);
+    }
+
+    private boolean enqueueAndDispatchAsync(
+        String to,
+        String subject,
+        String textContent,
+        String htmlContent,
+        String emailType
+    ) {
         String normalizedTo = to != null ? to.trim() : "";
         if (normalizedTo.isEmpty() || !EMAIL_PATTERN.matcher(normalizedTo).matches()) {
             log.warn("Rejected outbound email enqueue due to invalid recipient address.");
@@ -81,14 +103,9 @@ public class EmailService {
             return false;
         }
 
-        String safeText = (textContent != null && !textContent.isBlank()) ? textContent : subject;
-        String safeHtml = (htmlContent != null && !htmlContent.isBlank())
-            ? htmlContent
-            : emailTemplateService.renderGeneralNotificationHtml(subject, safeText);
-
         EmailOutbox savedJob;
         try {
-            savedJob = emailOutboxService.enqueueEmail(normalizedTo, subject, safeText, safeHtml, emailType);
+            savedJob = emailOutboxService.enqueueEmail(normalizedTo, subject, textContent, htmlContent, emailType);
         } catch (Exception ex) {
             log.error("Failed to persist outbound email job in email_outbox: {}", ex.getMessage());
             return false;
