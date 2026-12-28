@@ -28,14 +28,14 @@ public class HttpClientConfig {
     public HttpClient sbtetJavaHttpClient() {
         return HttpClient.newBuilder()
             .version(HttpClient.Version.HTTP_1_1)
-            .connectTimeout(Duration.ofSeconds(10))
+            .connectTimeout(Duration.ofSeconds(5))
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
     }
 
     private JdkClientHttpRequestFactory sbtetRequestFactory(HttpClient client) {
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(client);
-        factory.setReadTimeout(Duration.ofSeconds(25));
+        factory.setReadTimeout(Duration.ofSeconds(15));
         return factory;
     }
 
