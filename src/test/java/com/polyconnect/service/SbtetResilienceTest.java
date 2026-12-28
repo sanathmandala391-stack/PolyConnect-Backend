@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.polyconnect.config.CacheConfig;
 import com.polyconnect.entity.Attendance;
+import com.polyconnect.entity.CircularIntelligenceLog;
 import com.polyconnect.entity.DiplomaSubjectProgress;
 import com.polyconnect.entity.SbtetApiSnapshot;
 import com.polyconnect.entity.Student;
@@ -11,13 +12,20 @@ import com.polyconnect.exception.SbtetServiceException;
 import com.polyconnect.integration.sbtet.SbtetAttendanceSyncService;
 import com.polyconnect.integration.sbtet.SbtetClient;
 import com.polyconnect.repository.*;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.support.SimpleCacheManager;
+import org.springframework.data.domain.Pageable;
 import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestTemplate;
 
+import java.io.OutputStream;
 import java.math.BigDecimal;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -213,5 +221,89 @@ class SbtetResilienceTest {
         AttendanceService attService = new AttendanceService(syncService, attRepo, mock(AttendanceHistoryRepository.class), studentRepo);
         Attendance resolved = attService.getLiveAttendanceReport("24047-CS-023");
         assertEquals(108, resolved.getPresentDays());
+    }
+
+    @Test
+    void sbtetClientFallsBackToRelayBaseUrlWhenPrimaryFails() throws Exception {
+        HttpServer primaryServer = HttpServer.create(new InetSocketAddress(0), 0);
+        primaryServer.createContext("/AdminService/getCircularsActive", exchange -> {
+            byte[] msg = "Upstream unavailable".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(503, msg.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(msg);
+            }
+        });
+        primaryServer.start();
+
+        HttpServer fallbackServer = HttpServer.create(new InetSocketAddress(0), 0);
+        fallbackServer.createContext("/AdminService/getCircularsActive", exchange -> {
+            String inner = "{\"Table\":[{\"ID\":2087,\"Title\":\"Mid-II Timetable JAN-2027\"}]}";
+            String doubleEncoded = mapper.writeValueAsString(inner);
+            byte[] bytes = doubleEncoded.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+        fallbackServer.start();
+
+        try {
+            String primaryUrl = "http://localhost:" + primaryServer.getAddress().getPort();
+            String fallbackUrl = "http://localhost:" + fallbackServer.getAddress().getPort();
+            SbtetClient client = new SbtetClient(RestClient.builder(), mapper, primaryUrl, fallbackUrl);
+
+            JsonNode circulars = client.getActiveCirculars();
+            assertTrue(circulars.isArray());
+            assertEquals(1, circulars.size());
+            assertEquals(2087, circulars.get(0).path("ID").asInt());
+            assertEquals("Mid-II Timetable JAN-2027", circulars.get(0).path("Title").asText());
+        } finally {
+            primaryServer.stop(0);
+            fallbackServer.stop(0);
+        }
+    }
+
+    @Test
+    void circularServiceForceRefreshBypassesCacheAndLogFallbackIncludesTitleAndId() throws Exception {
+        SbtetApiSnapshotRepository snapshotRepo = inMemorySnapshotRepo();
+        SbtetSnapshotService snapshotService = new SbtetSnapshotService(snapshotRepo, mapper);
+        CircularIntelligenceLogRepository logRepo = mock(CircularIntelligenceLogRepository.class);
+        SbtetClient sbtetClient = mock(SbtetClient.class);
+
+        when(sbtetClient.getActiveCirculars()).thenReturn(
+                mapper.readTree("[{\"ID\":2086,\"Title\":\"Old Notification\"}]"),
+                mapper.readTree("[{\"ID\":2087,\"Title\":\"New Dec-28 Notification\"}]")
+        );
+
+        SbtetCircularService service = new SbtetCircularService(sbtetClient, snapshotService, logRepo, mapper);
+
+        assertEquals(2086, service.getActiveCirculars().get(0).path("ID").asInt());
+        // Cached without refresh
+        assertEquals(2086, service.getActiveCirculars(false).get(0).path("ID").asInt());
+        verify(sbtetClient, times(1)).getActiveCirculars();
+
+        // Force refresh bypasses cache and persists new 2087 snapshot
+        JsonNode refreshed = service.getActiveCirculars(true);
+        assertEquals(2087, refreshed.get(0).path("ID").asInt());
+        verify(sbtetClient, times(2)).getActiveCirculars();
+
+        // Also test CircularIntelligenceLog fallback formatting on a fresh instance with empty snapshots
+        SbtetClient failingClient = mock(SbtetClient.class);
+        when(failingClient.getActiveCirculars()).thenThrow(new SbtetServiceException("Down"));
+        CircularIntelligenceLog logEntry = new CircularIntelligenceLog();
+        logEntry.setId(99L);
+        logEntry.setTitle("Fallback Log Circular");
+        logEntry.setCircularType("Pre-Examination");
+        logEntry.setNotificationDate("2026-12-28T00:00:00");
+        logEntry.setPdfUrl("https://sbtet.telangana.gov.in/downloads/test.pdf");
+        logEntry.setProcessedAt(LocalDateTime.of(2026, 12, 28, 12, 0));
+        when(logRepo.findAllByOrderByProcessedAtDesc(any(Pageable.class))).thenReturn(List.of(logEntry));
+
+        SbtetCircularService fallbackOnly = new SbtetCircularService(failingClient, null, logRepo, mapper);
+        JsonNode fromLogs = fallbackOnly.getActiveCirculars(true);
+        assertEquals(99L, fromLogs.get(0).path("ID").asLong());
+        assertEquals("Fallback Log Circular", fromLogs.get(0).path("Title").asText());
+        assertEquals("Fallback Log Circular", fromLogs.get(0).path("Notification").asText());
     }
 }

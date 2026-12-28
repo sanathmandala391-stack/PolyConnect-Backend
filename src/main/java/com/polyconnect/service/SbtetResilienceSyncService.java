@@ -65,7 +65,7 @@ public class SbtetResilienceSyncService {
     public Map<String, Object> syncAllGlobalFeeds() {
         Map<String, String> outcomes = new LinkedHashMap<>();
 
-        runStep("circulars", () -> circularService.getActiveCirculars(), outcomes);
+        runStep("circulars", () -> circularService.getActiveCirculars(true), outcomes);
         runStep("hallticketMonthsRegular", () -> hallticketService.getExamMonths(HallticketService.STUDENT_TYPE_REGULAR), outcomes);
         runStep("hallticketMonthsSupplementary", () -> hallticketService.getExamMonths(HallticketService.STUDENT_TYPE_SUPPLEMENTARY), outcomes);
         runStep("feeMonthsRegular", () -> feeService.getExamMonthYear("Regular"), outcomes);

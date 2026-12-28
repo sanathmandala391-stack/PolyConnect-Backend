@@ -24,18 +24,29 @@ public class HttpClientConfig {
             .build();
     }
 
-    @Bean
-    public RestTemplate restTemplate(HttpClient sharedJavaHttpClient) {
-        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(sharedJavaHttpClient);
-        factory.setReadTimeout(Duration.ofSeconds(15));
-        return new RestTemplate(factory);
+    @Bean("sbtetJavaHttpClient")
+    public HttpClient sbtetJavaHttpClient() {
+        return HttpClient.newBuilder()
+            .version(HttpClient.Version.HTTP_1_1)
+            .connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .build();
+    }
+
+    private JdkClientHttpRequestFactory sbtetRequestFactory(HttpClient client) {
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(client);
+        factory.setReadTimeout(Duration.ofSeconds(25));
+        return factory;
     }
 
     @Bean
-    public RestClient.Builder pooledRestClientBuilder(HttpClient sharedJavaHttpClient) {
-        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(sharedJavaHttpClient);
-        factory.setReadTimeout(Duration.ofSeconds(15));
-        return RestClient.builder().requestFactory(factory);
+    public RestTemplate restTemplate(@org.springframework.beans.factory.annotation.Qualifier("sbtetJavaHttpClient") HttpClient sbtetJavaHttpClient) {
+        return new RestTemplate(sbtetRequestFactory(sbtetJavaHttpClient));
+    }
+
+    @Bean
+    public RestClient.Builder pooledRestClientBuilder(@org.springframework.beans.factory.annotation.Qualifier("sbtetJavaHttpClient") HttpClient sbtetJavaHttpClient) {
+        return RestClient.builder().requestFactory(sbtetRequestFactory(sbtetJavaHttpClient));
     }
 
     @Bean("aiRestClientBuilder")

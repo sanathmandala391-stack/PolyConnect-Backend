@@ -3,6 +3,9 @@ package com.polyconnect.integration.sbtet;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.polyconnect.exception.SbtetServiceException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -14,26 +17,95 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 @Component
 public class SbtetClient {
 
+    private static final Logger log = LoggerFactory.getLogger(SbtetClient.class);
+
     private final RestClient restClient;
+    private final RestClient fallbackRestClient;
     private final ObjectMapper objectMapper;
 
+    public SbtetClient(
+        RestClient.Builder restClientBuilder,
+        ObjectMapper objectMapper,
+        String baseUrl
+    ) {
+        this(restClientBuilder, objectMapper, baseUrl, "");
+    }
 
-
+    @Autowired
     public SbtetClient(
         @Qualifier("pooledRestClientBuilder") RestClient.Builder restClientBuilder,
         ObjectMapper objectMapper,
-        @Value("${polyconnect.sbtet.base-url:https://www.sbtet.telangana.gov.in/api/api}") String baseUrl
+        @Value("${polyconnect.sbtet.base-url:https://www.sbtet.telangana.gov.in/api/api}") String baseUrl,
+        @Value("${polyconnect.sbtet.fallback-base-url:https://polyconnect-two.vercel.app/sbtet-api}") String fallbackBaseUrl
     ) {
-        this.restClient = restClientBuilder
+        this.restClient = buildClient(restClientBuilder, baseUrl);
+        String trimmedPrimary = baseUrl != null ? baseUrl.trim().replaceAll("/+$", "") : "";
+        String trimmedFallback = fallbackBaseUrl != null ? fallbackBaseUrl.trim().replaceAll("/+$", "") : "";
+        this.fallbackRestClient = (!trimmedFallback.isEmpty() && !trimmedFallback.equalsIgnoreCase(trimmedPrimary))
+            ? buildClient(restClientBuilder, trimmedFallback)
+            : null;
+        this.objectMapper = objectMapper;
+    }
+
+    private static RestClient buildClient(RestClient.Builder builder, String baseUrl) {
+        return builder.clone()
             .baseUrl(baseUrl)
             .defaultHeader("User-Agent", "PolyConnect-Backend/1.0")
             .defaultHeader("Accept", "application/json")
             .build();
-        this.objectMapper = objectMapper;
+    }
+
+    private JsonNode executeJsonGet(
+        String endpointName,
+        String errorMessage,
+        Function<RestClient, String> requestCall
+    ) {
+        Exception primaryFailure = null;
+        try {
+            String raw = requestCall.apply(restClient);
+            if (raw != null && !raw.isBlank()) {
+                return parseDoubleEncodedJson(raw);
+            }
+            primaryFailure = new IllegalStateException("Empty response from primary SBTET URL");
+        } catch (Exception ex) {
+            primaryFailure = ex;
+        }
+
+        if (fallbackRestClient != null) {
+            log.warn(
+                "Primary SBTET {} call failed ({}: {}); retrying fallback base URL.",
+                endpointName,
+                primaryFailure.getClass().getSimpleName(),
+                primaryFailure.getMessage()
+            );
+            try {
+                String fallbackRaw = requestCall.apply(fallbackRestClient);
+                if (fallbackRaw != null && !fallbackRaw.isBlank()) {
+                    return parseDoubleEncodedJson(fallbackRaw);
+                }
+            } catch (Exception fallbackEx) {
+                log.warn(
+                    "Fallback SBTET {} call also failed ({}: {}).",
+                    endpointName,
+                    fallbackEx.getClass().getSimpleName(),
+                    fallbackEx.getMessage()
+                );
+            }
+        } else {
+            log.warn(
+                "Primary SBTET {} call failed ({}: {}).",
+                endpointName,
+                primaryFailure.getClass().getSimpleName(),
+                primaryFailure.getMessage()
+            );
+        }
+
+        throw new SbtetServiceException(errorMessage);
     }
 
     /**
@@ -41,26 +113,18 @@ public class SbtetClient {
      * Endpoint returns double-encoded JSON with Table (summary), Table1 (calendar), Table2 (month lookup).
      */
     public Map<String, Object> getAttendanceReport(String pin) {
-        try {
-            String rawResponse = restClient.get()
+        JsonNode rootNode = executeJsonGet(
+            "attendance",
+            "SBTET attendance service is temporarily unavailable.",
+            client -> client.get()
                 .uri(uriBuilder -> uriBuilder
                     .path("/PreExamination/getAttendanceReport")
                     .queryParam("Pin", pin.trim())
                     .build())
                 .retrieve()
-                .body(String.class);
-
-            if (rawResponse == null || rawResponse.isBlank()) {
-                throw new SbtetServiceException("Empty response received from SBTET attendance service.");
-            }
-
-            JsonNode rootNode = parseDoubleEncodedJson(rawResponse);
-            return processAttendanceJson(rootNode, pin);
-        } catch (SbtetServiceException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new SbtetServiceException("SBTET attendance service is temporarily unavailable.");
-        }
+                .body(String.class)
+        );
+        return processAttendanceJson(rootNode, pin);
     }
 
     /**
@@ -68,8 +132,10 @@ public class SbtetClient {
      * Exact confirmed query params: ExamMonthYearId, ExamTypeId=5, Pin, SchemeId, SemYearId, StudentTypeId
      */
     public Map<String, Object> getSemesterResults(int examMonthYearId, String pin, int schemeId, int semYearId, int studentTypeId) {
-        try {
-            String rawResponse = restClient.get()
+        JsonNode rootNode = executeJsonGet(
+            "semester-results",
+            "SBTET result service is temporarily unavailable.",
+            client -> client.get()
                 .uri(uriBuilder -> uriBuilder
                     .path("/Results/GetStudentWiseReport")
                     .queryParam("ExamMonthYearId", examMonthYearId)
@@ -80,20 +146,9 @@ public class SbtetClient {
                     .queryParam("StudentTypeId", studentTypeId > 0 ? studentTypeId : 1)
                     .build())
                 .retrieve()
-                .body(String.class);
-
-            if (rawResponse == null || rawResponse.isBlank()) {
-                throw new SbtetServiceException("Empty response from SBTET semester results service.");
-            }
-
-            JsonNode rootNode = parseDoubleEncodedJson(rawResponse);
-
-            return processSemesterResultsJson(rootNode);
-        } catch (SbtetServiceException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new SbtetServiceException("SBTET result service is temporarily unavailable.");
-        }
+                .body(String.class)
+        );
+        return processSemesterResultsJson(rootNode);
     }
 
     /**
@@ -102,8 +157,10 @@ public class SbtetClient {
      * Note: NO ExamMonthYearId on this endpoint.
      */
     public Map<String, Object> getMidResults(int examTypeId, String pin, int schemeId, int semYearId) {
-        try {
-            String rawResponse = restClient.get()
+        JsonNode rootNode = executeJsonGet(
+            "mid-results",
+            "SBTET mid result service is temporarily unavailable.",
+            client -> client.get()
                 .uri(uriBuilder -> uriBuilder
                     .path("/Results/GetC18MidStudentWiseReport")
                     .queryParam("ExamTypeId", examTypeId)
@@ -112,68 +169,50 @@ public class SbtetClient {
                     .queryParam("SemYearId", semYearId)
                     .build())
                 .retrieve()
-                .body(String.class);
-
-            if (rawResponse == null || rawResponse.isBlank()) {
-                throw new SbtetServiceException("Empty response from SBTET mid results service.");
-            }
-
-            JsonNode rootNode = parseDoubleEncodedJson(rawResponse);
-            return processMidResultsJson(rootNode);
-        } catch (SbtetServiceException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new SbtetServiceException("SBTET mid result service is temporarily unavailable.");
-        }
+                .body(String.class)
+        );
+        return processMidResultsJson(rootNode);
     }
 
     /**
      * Scheme discovery endpoint.
      */
     public JsonNode getSchemeDiscovery() {
-        try {
-            String rawResponse = restClient.get()
+        return executeJsonGet(
+            "scheme-discovery",
+            "SBTET discovery service is temporarily unavailable.",
+            client -> client.get()
                 .uri("/Results/GetSchemeDataForResults")
                 .retrieve()
-                .body(String.class);
-            return parseDoubleEncodedJson(rawResponse);
-        } catch (Exception ex) {
-            throw new SbtetServiceException("SBTET discovery service is temporarily unavailable.");
-        }
+                .body(String.class)
+        );
     }
 
     /**
      * Exam type discovery endpoint.
      */
     public JsonNode getExamTypeDiscovery() {
-        try {
-            String rawResponse = restClient.get()
+        return executeJsonGet(
+            "exam-type-discovery",
+            "SBTET discovery service is temporarily unavailable.",
+            client -> client.get()
                 .uri("/Results/GetExamTypeForResults")
                 .retrieve()
-                .body(String.class);
-            return parseDoubleEncodedJson(rawResponse);
-        } catch (Exception ex) {
-            throw new SbtetServiceException("SBTET discovery service is temporarily unavailable.");
-        }
+                .body(String.class)
+        );
     }
 
 
     public JsonNode getActiveCirculars() {
-        try {
-            String rawResponse = restClient.get()
-                    .uri("/AdminService/getCircularsActive")
-                    .retrieve()
-                    .body(String.class);
-            if (rawResponse == null || rawResponse.isBlank()) {
-                throw new SbtetServiceException("Empty response from SBTET circulars service.");
-            }
-            JsonNode rootNode = parseDoubleEncodedJson(rawResponse);
-            return rootNode.path("Table");
-        } catch (SbtetServiceException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new SbtetServiceException("SBTET circulars service is temporarily unavailable.");
-        }
+        JsonNode rootNode = executeJsonGet(
+            "circulars",
+            "SBTET circulars service is temporarily unavailable.",
+            client -> client.get()
+                .uri("/AdminService/getCircularsActive")
+                .retrieve()
+                .body(String.class)
+        );
+        return rootNode.path("Table");
     }
 
 
@@ -450,34 +489,18 @@ private Map<String, Object> processMidResultsJson(JsonNode rootNode) {
 //        }
 //    }
     public Map<String, Object> getConsolidatedResults(String pin) {
-        try {
-            String rawResponse = restClient.get()
-                    .uri(uriBuilder -> uriBuilder
-                            // Combines with base-url to form:
-                            // https://www.sbtet.telangana.gov.in/api/api/Results/GetConsolidatedResults?Pin=...
-                            .path("/Results/GetConsolidatedResults")
-                            .queryParam("Pin", pin.trim())
-                            .build())
-                    .retrieve()
-                    .body(String.class);
-
-            System.out.println("========== SBTET RAW RESPONSE ==========");
-            System.out.println(rawResponse);
-            System.out.println("=========================================");
-
-            if (rawResponse == null || rawResponse.isBlank()) {
-                throw new SbtetServiceException("Empty response received from SBTET.");
-            }
-
-            JsonNode rootNode = parseDoubleEncodedJson(rawResponse);
-            return processConsolidatedResultsJson(rootNode);
-
-        } catch (SbtetServiceException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            
-            throw new SbtetServiceException("SBTET service error: " + ex.getMessage());
-        }
+        JsonNode rootNode = executeJsonGet(
+            "consolidated-results",
+            "SBTET consolidated result service is temporarily unavailable.",
+            client -> client.get()
+                .uri(uriBuilder -> uriBuilder
+                    .path("/Results/GetConsolidatedResults")
+                    .queryParam("Pin", pin.trim())
+                    .build())
+                .retrieve()
+                .body(String.class)
+        );
+        return processConsolidatedResultsJson(rootNode);
     }
     public Map<String, Object> processConsolidatedResultsJson(JsonNode rootNode) {
         Map<String, Object> result = new HashMap<>();
@@ -576,80 +599,56 @@ private Map<String, Object> processMidResultsJson(JsonNode rootNode) {
      * @param studentTypeId 1 for Regular, 2 for Backlog
      */
     public JsonNode getExamMonthYear(int studentTypeId) {
-        try {
-            String rawResponse = restClient.get()
-                    .uri(uriBuilder -> uriBuilder
-                            .path("/PreExamination/GetExamMonthYearForHallticketandFeepayment")
-                            .queryParam("DataTypeId", 1)
-                            .queryParam("StudentTypeId", studentTypeId > 0 ? studentTypeId : 1)
-                            .build())
-                    .retrieve()
-                    .body(String.class);
-
-            if (rawResponse == null || rawResponse.isBlank()) {
-                throw new SbtetServiceException("Empty response received from SBTET exam month/year service.");
-            }
-
-            return parseDoubleEncodedJson(rawResponse);
-        } catch (SbtetServiceException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new SbtetServiceException("SBTET exam month/year service is temporarily unavailable.");
-        }
+        return executeJsonGet(
+            "exam-month-year",
+            "SBTET exam month/year service is temporarily unavailable.",
+            client -> client.get()
+                .uri(uriBuilder -> uriBuilder
+                    .path("/PreExamination/GetExamMonthYearForHallticketandFeepayment")
+                    .queryParam("DataTypeId", 1)
+                    .queryParam("StudentTypeId", studentTypeId > 0 ? studentTypeId : 1)
+                    .build())
+                .retrieve()
+                .body(String.class)
+        );
     }
 
     /**
      * Fetches Challan Numbers for given ExamMonthYearID and PIN.
      */
     public JsonNode getChallanNumbers(int examMonthYearId, String pin) {
-        try {
-            String rawResponse = restClient.get()
-                    .uri(uriBuilder -> uriBuilder
-                            .path("/PreExamination/GetChallanNumbers")
-                            .queryParam("ExamMonthYearID", examMonthYearId)
-                            .queryParam("PIN", pin.trim())
-                            .queryParam("PaymentSubTypeID", 1)
-                            .queryParam("PaymentTypeID", 1)
-                            .build())
-                    .retrieve()
-                    .body(String.class);
-
-            if (rawResponse == null || rawResponse.isBlank()) {
-                throw new SbtetServiceException("Empty response received from SBTET challan number service.");
-            }
-
-            return parseDoubleEncodedJson(rawResponse);
-        } catch (SbtetServiceException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new SbtetServiceException("SBTET challan number service is temporarily unavailable.");
-        }
+        return executeJsonGet(
+            "challan-numbers",
+            "SBTET challan number service is temporarily unavailable.",
+            client -> client.get()
+                .uri(uriBuilder -> uriBuilder
+                    .path("/PreExamination/GetChallanNumbers")
+                    .queryParam("ExamMonthYearID", examMonthYearId)
+                    .queryParam("PIN", pin.trim())
+                    .queryParam("PaymentSubTypeID", 1)
+                    .queryParam("PaymentTypeID", 1)
+                    .build())
+                .retrieve()
+                .body(String.class)
+        );
     }
 
     /**
      * Finds full transaction and receipt details by Challan Number.
      */
     public Map<String, Object> findChallanDetails(String chalanaNo) {
-        try {
-            String rawResponse = restClient.get()
-                    .uri(uriBuilder -> uriBuilder
-                            .path("/PreExamination/FindchalanaNo")
-                            .queryParam("chalanaNo", chalanaNo.trim())
-                            .build())
-                    .retrieve()
-                    .body(String.class);
-
-            if (rawResponse == null || rawResponse.isBlank()) {
-                throw new SbtetServiceException("Empty response received from SBTET challan detail service.");
-            }
-
-            JsonNode rootNode = parseDoubleEncodedJson(rawResponse);
-            return processChallanDetailsJson(rootNode);
-        } catch (SbtetServiceException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new SbtetServiceException("SBTET challan detail service is temporarily unavailable.");
-        }
+        JsonNode rootNode = executeJsonGet(
+            "challan-details",
+            "SBTET challan detail service is temporarily unavailable.",
+            client -> client.get()
+                .uri(uriBuilder -> uriBuilder
+                    .path("/PreExamination/FindchalanaNo")
+                    .queryParam("chalanaNo", chalanaNo.trim())
+                    .build())
+                .retrieve()
+                .body(String.class)
+        );
+        return processChallanDetailsJson(rootNode);
     }
 
     private Map<String, Object> processChallanDetailsJson(JsonNode rootNode) {
@@ -687,40 +686,28 @@ private Map<String, Object> processMidResultsJson(JsonNode rootNode) {
 // (same class that already has getExamMonthYear, getChallanNumbers, etc.)
 // ============================================================
     public JsonNode getAllCourses() {
-        try {
-            String rawResponse = restClient.get()
-                    .uri("/AdminService/GetAllCourses")
-                    .retrieve()
-                    .body(String.class);
-            if (rawResponse == null || rawResponse.isBlank()) {
-                throw new SbtetServiceException("Empty response from SBTET course service.");
-            }
-            return parseDoubleEncodedJson(rawResponse);
-        } catch (SbtetServiceException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new SbtetServiceException("SBTET course service is temporarily unavailable.");
-        }
+        return executeJsonGet(
+            "all-courses",
+            "SBTET course service is temporarily unavailable.",
+            client -> client.get()
+                .uri("/AdminService/GetAllCourses")
+                .retrieve()
+                .body(String.class)
+        );
     }
 
     public JsonNode getCollegeWiseCourses(String branchCode) {
-        try {
-            String rawResponse = restClient.get()
-                    .uri(uriBuilder -> uriBuilder
-                            .path("/AdminService/GetCollegeWiseCourses")
-                            .queryParam("BranchCode", branchCode.trim())
-                            .build())
-                    .retrieve()
-                    .body(String.class);
-            if (rawResponse == null || rawResponse.isBlank()) {
-                throw new SbtetServiceException("Empty response from SBTET college-wise course service.");
-            }
-            return parseDoubleEncodedJson(rawResponse);
-        } catch (SbtetServiceException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new SbtetServiceException("SBTET college-wise course service is temporarily unavailable.");
-        }
+        return executeJsonGet(
+            "college-wise-courses",
+            "SBTET college-wise course service is temporarily unavailable.",
+            client -> client.get()
+                .uri(uriBuilder -> uriBuilder
+                    .path("/AdminService/GetCollegeWiseCourses")
+                    .queryParam("BranchCode", branchCode.trim())
+                    .build())
+                .retrieve()
+                .body(String.class)
+        );
     }
 
     public String getCurrentAcademicYear() {
@@ -737,68 +724,50 @@ private Map<String, Object> processMidResultsJson(JsonNode rootNode) {
      * to distinguish live values from offline snapshots.
      */
     public String getCurrentAcademicYearLiveOrThrow() {
-        try {
-            String rawResponse = restClient.get()
-                    .uri("/AdminService/GetCurrentAcademicYear")
-                    .retrieve()
-                    .body(String.class);
-            if (rawResponse == null || rawResponse.isBlank()) {
-                throw new SbtetServiceException("Empty response from SBTET GetCurrentAcademicYear service.");
+        JsonNode rootNode = executeJsonGet(
+            "academic-year",
+            "SBTET GetCurrentAcademicYear service is temporarily unavailable.",
+            client -> client.get()
+                .uri("/AdminService/GetCurrentAcademicYear")
+                .retrieve()
+                .body(String.class)
+        );
+        JsonNode tableNode = rootNode.path("Table");
+        if (tableNode.isArray() && !tableNode.isEmpty()) {
+            String year = tableNode.get(0).path("AcademicYear").asText("").trim();
+            if (!year.isEmpty()) {
+                return year;
             }
-            JsonNode rootNode = parseDoubleEncodedJson(rawResponse);
-            JsonNode tableNode = rootNode.path("Table");
-            if (tableNode.isArray() && !tableNode.isEmpty()) {
-                String year = tableNode.get(0).path("AcademicYear").asText("").trim();
-                if (!year.isEmpty()) {
-                    return year;
-                }
-            }
-            throw new SbtetServiceException("SBTET GetCurrentAcademicYear returned no rows.");
-        } catch (SbtetServiceException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new SbtetServiceException("SBTET GetCurrentAcademicYear service is temporarily unavailable.");
         }
+        throw new SbtetServiceException("SBTET GetCurrentAcademicYear returned no rows.");
     }
 
     /**
      * Fetches website visitor counter from SBTET.
      */
     public JsonNode getWebsiteVisitorCount() {
-        try {
-            String rawResponse = restClient.get()
-                    .uri("/PreExamination/GetWebSiteVisiterCount")
-                    .retrieve()
-                    .body(String.class);
-            if (rawResponse == null || rawResponse.isBlank()) {
-                throw new SbtetServiceException("Empty response from SBTET visitor count service.");
-            }
-            return parseDoubleEncodedJson(rawResponse);
-        } catch (SbtetServiceException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new SbtetServiceException("SBTET visitor count service is temporarily unavailable.");
-        }
+        return executeJsonGet(
+            "visitor-count",
+            "SBTET visitor count service is temporarily unavailable.",
+            client -> client.get()
+                .uri("/PreExamination/GetWebSiteVisiterCount")
+                .retrieve()
+                .body(String.class)
+        );
     }
 
     /**
      * Fetches homepage student services counters from SBTET.
      */
     public JsonNode getStudentServicesCounts() {
-        try {
-            String rawResponse = restClient.get()
-                    .uri("/PreExamination/GetStudentServicesCounts")
-                    .retrieve()
-                    .body(String.class);
-            if (rawResponse == null || rawResponse.isBlank()) {
-                throw new SbtetServiceException("Empty response from SBTET student services count service.");
-            }
-            return parseDoubleEncodedJson(rawResponse);
-        } catch (SbtetServiceException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new SbtetServiceException("SBTET student services count service is temporarily unavailable.");
-        }
+        return executeJsonGet(
+            "service-counts",
+            "SBTET student services count service is temporarily unavailable.",
+            client -> client.get()
+                .uri("/PreExamination/GetStudentServicesCounts")
+                .retrieve()
+                .body(String.class)
+        );
     }
     // ============================================================
 // ADD THIS METHOD INTO YOUR EXISTING SbtetClient CLASS
@@ -810,23 +779,15 @@ private Map<String, Object> processMidResultsJson(JsonNode rootNode) {
      * Returns: {"Table":[{"TypeName":"Government","CollegeCount":59,"TotalIntake":17130}, ...]}
      */
     public JsonNode getCollegeSummary() {
-        try {
-            String rawResponse = restClient.get()
-                    .uri("/AdminService/GetCollegeSummary")
-                    .retrieve()
-                    .body(String.class);
-
-            if (rawResponse == null || rawResponse.isBlank()) {
-                throw new SbtetServiceException("Empty response from SBTET GetCollegeSummary service.");
-            }
-
-            JsonNode rootNode = parseDoubleEncodedJson(rawResponse);
-            return rootNode.path("Table");
-        } catch (SbtetServiceException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new SbtetServiceException("SBTET GetCollegeSummary service is temporarily unavailable.");
-        }
+        JsonNode rootNode = executeJsonGet(
+            "college-summary",
+            "SBTET GetCollegeSummary service is temporarily unavailable.",
+            client -> client.get()
+                .uri("/AdminService/GetCollegeSummary")
+                .retrieve()
+                .body(String.class)
+        );
+        return rootNode.path("Table");
     }
 
 }

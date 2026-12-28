@@ -58,8 +58,8 @@
          * Stateless live proxy for semester results.
          */
         @GetMapping("/circulars")
-        public ResponseEntity<JsonNode> getCirculars() {
-            return ResponseEntity.ok(circularService.getActiveCirculars());
+        public ResponseEntity<JsonNode> getCirculars(@RequestParam(defaultValue = "false") boolean refresh) {
+            return ResponseEntity.ok(circularService.getActiveCirculars(refresh));
         }
 
 

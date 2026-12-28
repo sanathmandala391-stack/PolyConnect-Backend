@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class SbtetCircularService {
 
     private static final Logger log = LoggerFactory.getLogger(SbtetCircularService.class);
-    private static final long CACHE_TTL_SECONDS = 15 * 60; // 15 minutes
+    private static final long CACHE_TTL_SECONDS = 5 * 60; // 5 minutes
     private static final String SNAPSHOT_ENDPOINT = "CIRCULARS";
     private static final String SNAPSHOT_KEY = "active";
 
@@ -51,8 +51,12 @@ public class SbtetCircularService {
     }
 
     public JsonNode getActiveCirculars() {
+        return getActiveCirculars(false);
+    }
+
+    public JsonNode getActiveCirculars(boolean forceRefresh) {
         CachedCirculars cached = cache.get();
-        if (cached != null && Instant.now().isBefore(cached.expiresAt())
+        if (!forceRefresh && cached != null && Instant.now().isBefore(cached.expiresAt())
                 && cached.data() != null && cached.data().isArray() && !cached.data().isEmpty()) {
             return cached.data();
         }
@@ -106,7 +110,12 @@ public class SbtetCircularService {
         ArrayNode arr = objectMapper.createArrayNode();
         for (CircularIntelligenceLog item : logs) {
             ObjectNode row = objectMapper.createObjectNode();
-            row.put("Notification", item.getTitle() != null ? item.getTitle() : "");
+            String title = item.getTitle() != null ? item.getTitle() : "";
+            if (item.getId() != null) {
+                row.put("ID", item.getId());
+            }
+            row.put("Title", title);
+            row.put("Notification", title);
             row.put("CircularType", item.getCircularType() != null ? item.getCircularType() : "Notification");
             row.put("NotificationDate", item.getNotificationDate() != null ? item.getNotificationDate() : "");
             row.put("Url", item.getPdfUrl() != null ? item.getPdfUrl() : "");
