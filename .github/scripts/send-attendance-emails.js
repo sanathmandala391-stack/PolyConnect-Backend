@@ -2,6 +2,63 @@ const https = require('https');
 const http = require('http');
 const nodemailer = require('nodemailer');
 
+async function requestJson(urlString, { method = 'GET', headers = {}, body = '', timeoutMs = 180000 } = {}) {
+  const targetUrl = new URL(urlString);
+  const client = targetUrl.protocol === 'https:' ? https : http;
+  const reqHeaders = { ...headers };
+  if (body) {
+    reqHeaders['Content-Length'] = Buffer.byteLength(body);
+  }
+
+  return new Promise((resolve, reject) => {
+    const req = client.request(
+      {
+        hostname: targetUrl.hostname,
+        port: targetUrl.port || (targetUrl.protocol === 'https:' ? 443 : 80),
+        path: targetUrl.pathname + targetUrl.search,
+        method,
+        headers: reqHeaders,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        let data = '';
+        res.on('data', chunk => data += chunk);
+        res.on('end', () => {
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            return reject(new Error(`Backend returned HTTP ${res.statusCode}: ${data}`));
+          }
+          try {
+            resolve(JSON.parse(data));
+          } catch (e) {
+            reject(new Error(`Failed to parse backend JSON response: ${data}`));
+          }
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
+    });
+    req.on('error', (err) => reject(new Error(`Network error calling backend: ${err.message}`)));
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+async function wakeUpBackend(backendUrl) {
+  const pingUrl = `${backendUrl}/api/ping`;
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    try {
+      await requestJson(pingUrl, { method: 'GET', timeoutMs: 25000 });
+      console.log(`✅ Backend warm-up succeeded on attempt ${attempt}.`);
+      return;
+    } catch (err) {
+      console.log(`⏳ Backend wake-up attempt ${attempt}/4 failed (${err.message}); retrying...`);
+      await new Promise(r => setTimeout(r, 5000));
+    }
+  }
+}
+
 async function main() {
   const backendUrl = (process.env.RENDER_BACKEND_URL || '').trim().replace(/\/$/, '');
   const secret = (process.env.AUTOMATION_SECRET || '').trim();
@@ -17,45 +74,20 @@ async function main() {
     process.exit(1);
   }
 
+  console.log('🔔 0. Waking up Render backend...');
+  await wakeUpBackend(backendUrl);
+
   console.log('📡 1. Calling Render backend to process SBTET attendance and sync MySQL database...');
   console.log(`Target URL: ${backendUrl}/automation/attendance`);
 
-  const targetUrl = new URL(`${backendUrl}/automation/attendance`);
-  const postData = '';
-
-  const options = {
-    hostname: targetUrl.hostname,
-    port: targetUrl.port || (targetUrl.protocol === 'https:' ? 443 : 80),
-    path: targetUrl.pathname + targetUrl.search,
+  const responseData = await requestJson(`${backendUrl}/automation/attendance`, {
     method: 'POST',
     headers: {
       'X-Automation-Secret': secret,
       'Content-Type': 'application/json',
-      'Content-Length': Buffer.byteLength(postData)
-    }
-  };
-
-  const client = targetUrl.protocol === 'https:' ? https : http;
-
-  const responseData = await new Promise((resolve, reject) => {
-    const req = client.request(options, (res) => {
-      let data = '';
-      res.on('data', chunk => data += chunk);
-      res.on('end', () => {
-        if (res.statusCode < 200 || res.statusCode >= 300) {
-          return reject(new Error(`Backend returned HTTP ${res.statusCode}: ${data}`));
-        }
-        try {
-          resolve(JSON.parse(data));
-        } catch (e) {
-          reject(new Error(`Failed to parse backend JSON response: ${data}`));
-        }
-      });
-    });
-
-    req.on('error', (err) => reject(new Error(`Network error calling backend: ${err.message}`)));
-    req.write(postData);
-    req.end();
+      'Content-Length': 0,
+    },
+    timeoutMs: 180000,
   });
 
   console.log(`✅ Backend processed students. Total: ${responseData.totalProcessed || 0}`);

@@ -152,7 +152,7 @@ polyconnect:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,https://polyconnect-two.vercel.app}
   sbtet:
     base-url: https://www.sbtet.telangana.gov.in/api/api
-    fallback-base-url: ${SBTET_FALLBACK_BASE_URL:https://polyconnect-two.vercel.app/sbtet-api}
+    fallback-base-url: ${SBTET_FALLBACK_BASE_URL:https://polyconnect-two.vercel.app/api/sbtet-relay}
     sync-cron: "${SBTET_SYNC_CRON:0 0 2 * * ?}" # Run daily at 2:00 AM off-peak (prevents DB/HTTP saturation every 10m)
   results:
     sync-cron: "${RESULTS_SYNC_CRON:0 0 */2 * * *}" # Checks SBTET for new results every 2 hours (set to "-" to disable)

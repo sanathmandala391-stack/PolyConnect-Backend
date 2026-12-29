@@ -75,7 +75,7 @@ public class SbtetAttendanceSyncService {
      * Off-peak daily attendance synchronization job.
      * Uses paginated student batches and short per-student transactions (never holds DB connections across HTTP calls).
      */
-    @Scheduled(cron = "${polyconnect.sbtet.sync-cron:0 0 2 * * ?}")
+    @Scheduled(cron = "${polyconnect.sbtet.sync-cron:0 0 2 * * ?}", zone = "Asia/Kolkata")
     public void syncAllStudentsAttendance() {
         int page = 0;
         Page<Student> slice;

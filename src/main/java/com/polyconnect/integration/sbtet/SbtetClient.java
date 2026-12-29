@@ -13,6 +13,7 @@ import org.springframework.web.client.RestClient;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -23,10 +24,12 @@ import java.util.function.Function;
 public class SbtetClient {
 
     private static final Logger log = LoggerFactory.getLogger(SbtetClient.class);
+    private static final long FALLBACK_PIN_SECONDS = 10 * 60;
 
     private final RestClient restClient;
     private final RestClient fallbackRestClient;
     private final ObjectMapper objectMapper;
+    private volatile Instant preferFallbackUntil = Instant.EPOCH;
 
     public SbtetClient(
         RestClient.Builder restClientBuilder,
@@ -41,7 +44,7 @@ public class SbtetClient {
         @Qualifier("pooledRestClientBuilder") RestClient.Builder restClientBuilder,
         ObjectMapper objectMapper,
         @Value("${polyconnect.sbtet.base-url:https://www.sbtet.telangana.gov.in/api/api}") String baseUrl,
-        @Value("${polyconnect.sbtet.fallback-base-url:https://polyconnect-two.vercel.app/sbtet-api}") String fallbackBaseUrl
+        @Value("${polyconnect.sbtet.fallback-base-url:https://polyconnect-two.vercel.app/api/sbtet-relay}") String fallbackBaseUrl
     ) {
         this.restClient = buildClient(restClientBuilder, baseUrl);
         String trimmedPrimary = baseUrl != null ? baseUrl.trim().replaceAll("/+$", "") : "";
@@ -65,43 +68,61 @@ public class SbtetClient {
         String errorMessage,
         Function<RestClient, String> requestCall
     ) {
-        Exception primaryFailure = null;
+        boolean fallbackPreferred = fallbackRestClient != null && Instant.now().isBefore(preferFallbackUntil);
+        RestClient firstClient = fallbackPreferred ? fallbackRestClient : restClient;
+        RestClient secondClient = fallbackPreferred ? restClient : fallbackRestClient;
+
+        Exception firstFailure = null;
         try {
-            String raw = requestCall.apply(restClient);
+            String raw = requestCall.apply(firstClient);
             if (raw != null && !raw.isBlank()) {
                 return parseDoubleEncodedJson(raw);
             }
-            primaryFailure = new IllegalStateException("Empty response from primary SBTET URL");
+            firstFailure = new IllegalStateException("Empty response from SBTET URL");
         } catch (Exception ex) {
-            primaryFailure = ex;
+            firstFailure = ex;
         }
 
-        if (fallbackRestClient != null) {
-            log.warn(
-                "Primary SBTET {} call failed ({}: {}); retrying fallback base URL.",
-                endpointName,
-                primaryFailure.getClass().getSimpleName(),
-                primaryFailure.getMessage()
-            );
-            try {
-                String fallbackRaw = requestCall.apply(fallbackRestClient);
-                if (fallbackRaw != null && !fallbackRaw.isBlank()) {
-                    return parseDoubleEncodedJson(fallbackRaw);
-                }
-            } catch (Exception fallbackEx) {
+        if (secondClient != null) {
+            if (fallbackPreferred) {
+                preferFallbackUntil = Instant.EPOCH;
                 log.warn(
-                    "Fallback SBTET {} call also failed ({}: {}).",
+                    "Preferred SBTET relay {} call failed ({}: {}); retrying primary SBTET URL.",
                     endpointName,
-                    fallbackEx.getClass().getSimpleName(),
-                    fallbackEx.getMessage()
+                    firstFailure.getClass().getSimpleName(),
+                    firstFailure.getMessage()
+                );
+            } else {
+                log.warn(
+                    "Primary SBTET {} call failed ({}: {}); retrying fallback relay URL.",
+                    endpointName,
+                    firstFailure.getClass().getSimpleName(),
+                    firstFailure.getMessage()
+                );
+            }
+            try {
+                String secondRaw = requestCall.apply(secondClient);
+                if (secondRaw != null && !secondRaw.isBlank()) {
+                    JsonNode parsed = parseDoubleEncodedJson(secondRaw);
+                    if (!fallbackPreferred) {
+                        preferFallbackUntil = Instant.now().plusSeconds(FALLBACK_PIN_SECONDS);
+                    }
+                    return parsed;
+                }
+            } catch (Exception secondEx) {
+                log.warn(
+                    "Secondary SBTET {} call also failed ({}: {}).",
+                    endpointName,
+                    secondEx.getClass().getSimpleName(),
+                    secondEx.getMessage()
                 );
             }
         } else {
             log.warn(
                 "Primary SBTET {} call failed ({}: {}).",
                 endpointName,
-                primaryFailure.getClass().getSimpleName(),
-                primaryFailure.getMessage()
+                firstFailure.getClass().getSimpleName(),
+                firstFailure.getMessage()
             );
         }
 

@@ -2,8 +2,8 @@ name: PolyConnect Attendance Automation
 
 on:
   schedule:
-    # 2:05 PM IST (14:05 IST) = 08:35 UTC (14:05 minus 5h 30m)
-    - cron: "55 8 * * *"
+    # 6:00 AM IST (06:00 IST) = 00:30 UTC (06:00 minus 5h 30m)
+    - cron: "30 0 * * *"
   workflow_dispatch:
 
 jobs:

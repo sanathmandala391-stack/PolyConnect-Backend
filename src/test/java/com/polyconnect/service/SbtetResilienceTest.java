@@ -17,6 +17,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.support.SimpleCacheManager;
 import org.springframework.data.domain.Pageable;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestTemplate;
@@ -25,9 +27,11 @@ import java.io.OutputStream;
 import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -225,8 +229,10 @@ class SbtetResilienceTest {
 
     @Test
     void sbtetClientFallsBackToRelayBaseUrlWhenPrimaryFails() throws Exception {
+        AtomicInteger primaryHits = new AtomicInteger(0);
         HttpServer primaryServer = HttpServer.create(new InetSocketAddress(0), 0);
         primaryServer.createContext("/AdminService/getCircularsActive", exchange -> {
+            primaryHits.incrementAndGet();
             byte[] msg = "Upstream unavailable".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(503, msg.length);
             try (OutputStream os = exchange.getResponseBody()) {
@@ -235,8 +241,10 @@ class SbtetResilienceTest {
         });
         primaryServer.start();
 
+        AtomicInteger fallbackHits = new AtomicInteger(0);
         HttpServer fallbackServer = HttpServer.create(new InetSocketAddress(0), 0);
         fallbackServer.createContext("/AdminService/getCircularsActive", exchange -> {
+            fallbackHits.incrementAndGet();
             String inner = "{\"Table\":[{\"ID\":2087,\"Title\":\"Mid-II Timetable JAN-2027\"}]}";
             String doubleEncoded = mapper.writeValueAsString(inner);
             byte[] bytes = doubleEncoded.getBytes(StandardCharsets.UTF_8);
@@ -258,6 +266,14 @@ class SbtetResilienceTest {
             assertEquals(1, circulars.size());
             assertEquals(2087, circulars.get(0).path("ID").asInt());
             assertEquals("Mid-II Timetable JAN-2027", circulars.get(0).path("Title").asText());
+            assertEquals(1, primaryHits.get());
+            assertEquals(1, fallbackHits.get());
+
+            // Second call during fallback pinning goes directly to relay without hitting primary timeout again
+            JsonNode secondCall = client.getActiveCirculars();
+            assertEquals(2087, secondCall.get(0).path("ID").asInt());
+            assertEquals(1, primaryHits.get());
+            assertEquals(2, fallbackHits.get());
         } finally {
             primaryServer.stop(0);
             fallbackServer.stop(0);
@@ -305,5 +321,75 @@ class SbtetResilienceTest {
         assertEquals(99L, fromLogs.get(0).path("ID").asLong());
         assertEquals("Fallback Log Circular", fromLogs.get(0).path("Title").asText());
         assertEquals("Fallback Log Circular", fromLogs.get(0).path("Notification").asText());
+    }
+
+    @Test
+    void attendanceAutomationFailsOverToRelayAndPreparesStudentEmails() throws Exception {
+        AtomicInteger primaryHits = new AtomicInteger(0);
+        HttpServer primaryServer = HttpServer.create(new InetSocketAddress(0), 0);
+        primaryServer.createContext("/PreExamination/getAttendanceReport", exchange -> {
+            primaryHits.incrementAndGet();
+            byte[] msg = "Geo blocked".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(503, msg.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(msg);
+            }
+        });
+        primaryServer.start();
+
+        AtomicInteger fallbackHits = new AtomicInteger(0);
+        HttpServer fallbackServer = HttpServer.create(new InetSocketAddress(0), 0);
+        fallbackServer.createContext("/PreExamination/getAttendanceReport", exchange -> {
+            fallbackHits.incrementAndGet();
+            String inner = "{\"Table\":[{\"Name\":\"Sanath Kumar\",\"Pin\":\"24047-CS-023\",\"Percentage\":85.19,"
+                    + "\"ExamsPer\":25.56,\"ExamsNDP\":23,\"ExamsWorkingDays\":90,\"NumberOfDaysPresent\":23,\"WorkingDays\":27}]}";
+            String doubleEncoded = mapper.writeValueAsString(inner);
+            byte[] bytes = doubleEncoded.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+        fallbackServer.start();
+
+        try {
+            JdbcTemplate jdbc = mock(JdbcTemplate.class);
+            when(jdbc.queryForList(contains("FROM users WHERE role = 'STUDENT'"), eq(String.class)))
+                    .thenReturn(List.of("24047-CS-023", "24047-CS-024"));
+            when(jdbc.query(contains("FROM attendance_history"), any(ResultSetExtractor.class), anyString()))
+                    .thenReturn(null);
+            when(jdbc.queryForObject(contains("SELECT COUNT(*) FROM attendance_history"), eq(Integer.class), anyString(), any(LocalDate.class)))
+                    .thenReturn(0);
+            when(jdbc.update(contains("UPDATE attendance SET"), any(), any(), any(), any(), any(), any(), any(), any(), anyString()))
+                    .thenReturn(0);
+            when(jdbc.queryForList(contains("SELECT email FROM users"), eq(String.class), eq("24047-CS-023")))
+                    .thenReturn(List.of("sanath@example.com"));
+            when(jdbc.queryForList(contains("SELECT email FROM users"), eq(String.class), eq("24047-CS-024")))
+                    .thenReturn(List.of("student2@example.com"));
+
+            String primaryUrl = "http://localhost:" + primaryServer.getAddress().getPort();
+            String fallbackUrl = "http://localhost:" + fallbackServer.getAddress().getPort();
+            AttendanceAutomationService automationService = new AttendanceAutomationService(
+                    jdbc, new RestTemplate(), primaryUrl, fallbackUrl
+            );
+
+            AttendanceAutomationService.AttendanceAutomationResult result = automationService.processAndPrepareEmails();
+
+            assertEquals("SUCCESS", result.getStatus());
+            assertEquals(2, result.getTotalProcessed());
+            assertEquals(2, result.getEmailsCount());
+            assertEquals("sanath@example.com", result.getEmails().get(0).getTo());
+            assertTrue(result.getEmails().get(0).getBody().contains("85.19%"));
+            assertTrue(result.getEmails().get(0).getBody().contains("25.56%"));
+            // Primary tried once for first PIN, then second PIN pinned directly to fallback relay
+            assertEquals(1, primaryHits.get());
+            assertEquals(2, fallbackHits.get());
+            // Verify INSERT fallback ran when UPDATE affected 0 rows
+            verify(jdbc, times(2)).update(contains("INSERT INTO attendance "), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        } finally {
+            primaryServer.stop(0);
+            fallbackServer.stop(0);
+        }
     }
 }

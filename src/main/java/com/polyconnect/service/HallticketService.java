@@ -60,12 +60,14 @@ import com.polyconnect.repository.SbtetExamMonthYearRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -77,24 +79,40 @@ public class HallticketService {
     public static final int STUDENT_TYPE_SUPPLEMENTARY = 2;
     private static final String SNAPSHOT_MONTHS = "HALLTICKET_MONTHS";
     private static final String SNAPSHOT_VIEW = "HALLTICKET_VIEW";
+    private static final long FALLBACK_PIN_SECONDS = 10 * 60;
+    private static final String DEFAULT_PRIMARY_BASE_URL = "https://www.sbtet.telangana.gov.in/api/api";
+    private static final String DEFAULT_FALLBACK_BASE_URL = "https://polyconnect-two.vercel.app/api/sbtet-relay";
 
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
     private final SbtetSnapshotService snapshotService;
     private final SbtetExamMonthYearRepository examMonthYearRepository;
     private final CacheManager cacheManager;
+    private final String primaryBaseUrl;
+    private final String fallbackBaseUrl;
+    private volatile Instant preferFallbackUntil = Instant.EPOCH;
 
-    private static final String EXAM_MONTHS_URL =
-            "https://www.sbtet.telangana.gov.in/api/api/PreExamination/GetExamMonthYearForHallticketandFeepayment?DataTypeId=2&StudentTypeId={studentTypeId}";
+    private static final String EXAM_MONTHS_PATH =
+            "/PreExamination/GetExamMonthYearForHallticketandFeepayment?DataTypeId=2&StudentTypeId={studentTypeId}";
 
-    private static final String REGULAR_HALLTICKET_URL =
-            "https://www.sbtet.telangana.gov.in/api/api/PreExamination/GetRegularHallticket?DateOfBirth={dob}&EMYR={emyr}&Pin={pin}&StudentTypeId={studentTypeId}";
+    private static final String REGULAR_HALLTICKET_PATH =
+            "/PreExamination/GetRegularHallticket?DateOfBirth={dob}&EMYR={emyr}&Pin={pin}&StudentTypeId={studentTypeId}";
 
-    private static final String BACKLOG_HALLTICKET_URL =
-            "https://www.sbtet.telangana.gov.in/api/api/PreExamination/GetBacklogHallticket?DateOfBirth={dob}&Exammonthyearid={emyr}&Pin={pin}&StudentTypeId={studentTypeId}";
+    private static final String BACKLOG_HALLTICKET_PATH =
+            "/PreExamination/GetBacklogHallticket?DateOfBirth={dob}&Exammonthyearid={emyr}&Pin={pin}&StudentTypeId={studentTypeId}";
 
     public HallticketService(RestTemplate restTemplate, ObjectMapper objectMapper) {
-        this(restTemplate, objectMapper, null, null, null);
+        this(restTemplate, objectMapper, null, null, null, DEFAULT_PRIMARY_BASE_URL, "");
+    }
+
+    public HallticketService(
+            RestTemplate restTemplate,
+            ObjectMapper objectMapper,
+            SbtetSnapshotService snapshotService,
+            SbtetExamMonthYearRepository examMonthYearRepository,
+            CacheManager cacheManager
+    ) {
+        this(restTemplate, objectMapper, snapshotService, examMonthYearRepository, cacheManager, DEFAULT_PRIMARY_BASE_URL, "");
     }
 
     @Autowired
@@ -103,13 +121,64 @@ public class HallticketService {
             ObjectMapper objectMapper,
             @Autowired(required = false) SbtetSnapshotService snapshotService,
             @Autowired(required = false) SbtetExamMonthYearRepository examMonthYearRepository,
-            @Autowired(required = false) CacheManager cacheManager
+            @Autowired(required = false) CacheManager cacheManager,
+            @Value("${polyconnect.sbtet.base-url:https://www.sbtet.telangana.gov.in/api/api}") String primaryBaseUrl,
+            @Value("${polyconnect.sbtet.fallback-base-url:https://polyconnect-two.vercel.app/api/sbtet-relay}") String fallbackBaseUrl
     ) {
         this.restTemplate = restTemplate;
         this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
         this.snapshotService = snapshotService;
         this.examMonthYearRepository = examMonthYearRepository;
         this.cacheManager = cacheManager;
+        String normalizedPrimary = (primaryBaseUrl != null && !primaryBaseUrl.isBlank())
+                ? primaryBaseUrl.trim().replaceAll("/+$", "")
+                : DEFAULT_PRIMARY_BASE_URL;
+        String normalizedFallback = (fallbackBaseUrl != null && !fallbackBaseUrl.isBlank())
+                ? fallbackBaseUrl.trim().replaceAll("/+$", "")
+                : "";
+        this.primaryBaseUrl = normalizedPrimary;
+        this.fallbackBaseUrl = (!normalizedFallback.isEmpty() && !normalizedFallback.equalsIgnoreCase(normalizedPrimary))
+                ? normalizedFallback
+                : "";
+    }
+
+    private String fetchStringWithFallback(String relativePath, String failureMessage, Object... uriVars) {
+        boolean hasFallback = !fallbackBaseUrl.isEmpty();
+        boolean fallbackPreferred = hasFallback && Instant.now().isBefore(preferFallbackUntil);
+        String firstBase = fallbackPreferred ? fallbackBaseUrl : primaryBaseUrl;
+        String secondBase = fallbackPreferred ? primaryBaseUrl : (hasFallback ? fallbackBaseUrl : null);
+
+        RestClientException firstError = null;
+        try {
+            String raw = restTemplate.getForObject(firstBase + relativePath, String.class, uriVars);
+            if (raw != null && !raw.isBlank()) {
+                return raw;
+            }
+        } catch (RestClientException ex) {
+            firstError = ex;
+        }
+
+        if (secondBase != null) {
+            if (fallbackPreferred) {
+                preferFallbackUntil = Instant.EPOCH;
+            }
+            try {
+                String raw = restTemplate.getForObject(secondBase + relativePath, String.class, uriVars);
+                if (raw != null && !raw.isBlank()) {
+                    if (!fallbackPreferred) {
+                        preferFallbackUntil = Instant.now().plusSeconds(FALLBACK_PIN_SECONDS);
+                    }
+                    return raw;
+                }
+            } catch (RestClientException ex) {
+                if (firstError == null) firstError = ex;
+            }
+        }
+
+        if (firstError != null) {
+            throw new SbtetServiceException(failureMessage);
+        }
+        throw new SbtetServiceException(failureMessage);
     }
 
     /**
@@ -151,7 +220,11 @@ public class HallticketService {
         String requestKey = String.valueOf(resolvedType);
         SbtetServiceException upstreamFailure = null;
         try {
-            String rawResponse = restTemplate.getForObject(EXAM_MONTHS_URL, String.class, resolvedType);
+            String rawResponse = fetchStringWithFallback(
+                    EXAM_MONTHS_PATH,
+                    "SBTET hall ticket exam sessions service is temporarily unavailable.",
+                    resolvedType
+            );
             JsonNode liveNode = unwrapDoubleEncodedJson(rawResponse);
             if (liveNode != null && liveNode.path("Table1").isArray() && !liveNode.path("Table1").isEmpty()) {
                 if (snapshotService != null) {
@@ -193,15 +266,17 @@ public class HallticketService {
 
     public JsonNode getHallticket(String pin, String dob, int emyr, int studentTypeId) {
         int resolvedType = normalizeStudentTypeId(studentTypeId);
-        String targetUrl = resolvedType == STUDENT_TYPE_SUPPLEMENTARY
-                ? BACKLOG_HALLTICKET_URL
-                : REGULAR_HALLTICKET_URL;
+        String targetPath = resolvedType == STUDENT_TYPE_SUPPLEMENTARY
+                ? BACKLOG_HALLTICKET_PATH
+                : REGULAR_HALLTICKET_PATH;
         String requestKey = resolvedType + ":" + emyr + ":" + SbtetSnapshotService.normalizeKeyPart(pin);
 
         SbtetServiceException upstreamFailure = null;
         try {
-            String rawResponse = restTemplate.getForObject(
-                    targetUrl, String.class, dob, emyr, pin, resolvedType
+            String rawResponse = fetchStringWithFallback(
+                    targetPath,
+                    "SBTET hall ticket service is temporarily unavailable.",
+                    dob, emyr, pin, resolvedType
             );
             JsonNode liveNode = unwrapDoubleEncodedJson(rawResponse);
             if (liveNode != null && liveNode.path("Table1").isArray() && !liveNode.path("Table1").isEmpty()) {

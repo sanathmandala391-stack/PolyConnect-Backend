@@ -3,10 +3,13 @@ package com.polyconnect.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -19,18 +22,91 @@ import java.util.List;
 @Service
 public class AttendanceAutomationService {
 
-    private static final String SBTET_URL =
-            "https://www.sbtet.telangana.gov.in/api/api/PreExamination/getAttendanceReport?Pin=";
+    private static final String DEFAULT_PRIMARY_BASE_URL = "https://www.sbtet.telangana.gov.in/api/api";
+    private static final String DEFAULT_FALLBACK_BASE_URL = "https://polyconnect-two.vercel.app/api/sbtet-relay";
+    private static final String ATTENDANCE_PATH = "/PreExamination/getAttendanceReport?Pin=";
+    private static final long FALLBACK_PIN_SECONDS = 10 * 60;
 
     private static final double TARGET_PERCENTAGE = 75.0;
     private static final double DROP_ALERT_THRESHOLD = 70.0;
     private static final double CRITICAL_THRESHOLD = 65.0;
 
-    @Autowired
     private JdbcTemplate jdbcTemplate;
-
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final String primaryBaseUrl;
+    private final String fallbackBaseUrl;
+    private volatile Instant preferFallbackUntil = Instant.EPOCH;
+
+    public AttendanceAutomationService() {
+        this(null, createDefaultRestTemplate(), DEFAULT_PRIMARY_BASE_URL, "");
+    }
+
+    @Autowired
+    public AttendanceAutomationService(
+            JdbcTemplate jdbcTemplate,
+            RestTemplate restTemplate,
+            @Value("${polyconnect.sbtet.base-url:https://www.sbtet.telangana.gov.in/api/api}") String primaryBaseUrl,
+            @Value("${polyconnect.sbtet.fallback-base-url:https://polyconnect-two.vercel.app/api/sbtet-relay}") String fallbackBaseUrl
+    ) {
+        this.jdbcTemplate = jdbcTemplate;
+        this.restTemplate = restTemplate != null ? restTemplate : createDefaultRestTemplate();
+        String normalizedPrimary = (primaryBaseUrl != null && !primaryBaseUrl.isBlank())
+                ? primaryBaseUrl.trim().replaceAll("/+$", "")
+                : DEFAULT_PRIMARY_BASE_URL;
+        String normalizedFallback = (fallbackBaseUrl != null && !fallbackBaseUrl.isBlank())
+                ? fallbackBaseUrl.trim().replaceAll("/+$", "")
+                : "";
+        this.primaryBaseUrl = normalizedPrimary;
+        this.fallbackBaseUrl = (!normalizedFallback.isEmpty() && !normalizedFallback.equalsIgnoreCase(normalizedPrimary))
+                ? normalizedFallback
+                : "";
+    }
+
+    private static RestTemplate createDefaultRestTemplate() {
+        SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
+        rf.setConnectTimeout(5000);
+        rf.setReadTimeout(15000);
+        return new RestTemplate(rf);
+    }
+
+    private String fetchRawAttendanceWithFallback(String pin) {
+        boolean hasFallback = !fallbackBaseUrl.isEmpty();
+        boolean fallbackPreferred = hasFallback && Instant.now().isBefore(preferFallbackUntil);
+        String firstBase = fallbackPreferred ? fallbackBaseUrl : primaryBaseUrl;
+        String secondBase = fallbackPreferred ? primaryBaseUrl : (hasFallback ? fallbackBaseUrl : null);
+
+        Exception firstFailure = null;
+        try {
+            String raw = restTemplate.getForObject(firstBase + ATTENDANCE_PATH + pin, String.class);
+            if (raw != null && !raw.isBlank()) {
+                return raw;
+            }
+        } catch (Exception ex) {
+            firstFailure = ex;
+        }
+
+        if (secondBase != null) {
+            if (fallbackPreferred) {
+                preferFallbackUntil = Instant.EPOCH;
+            }
+            try {
+                String raw = restTemplate.getForObject(secondBase + ATTENDANCE_PATH + pin, String.class);
+                if (raw != null && !raw.isBlank()) {
+                    if (!fallbackPreferred) {
+                        preferFallbackUntil = Instant.now().plusSeconds(FALLBACK_PIN_SECONDS);
+                    }
+                    return raw;
+                }
+            } catch (Exception ex) {
+                if (firstFailure == null) firstFailure = ex;
+            }
+        }
+
+        throw new IllegalStateException(
+                firstFailure != null ? firstFailure.getMessage() : "Empty attendance response from SBTET"
+        );
+    }
 
     public static class AttendanceEmailPayload {
         private String to;
@@ -120,10 +196,10 @@ public class AttendanceAutomationService {
     }
 
     private AttendanceEmailPayload processStudent(String pin) throws Exception {
-        // 1. Call SBTET attendance API
+        // 1. Call SBTET attendance API (primary with Mumbai relay fallback)
         String rawJson;
         try {
-            rawJson = restTemplate.getForObject(SBTET_URL + pin, String.class);
+            rawJson = fetchRawAttendanceWithFallback(pin);
         } catch (Exception httpErr) {
             System.err.println("    [" + pin + "] Failed to contact SBTET API: " + httpErr.getMessage());
             return null;
@@ -213,25 +289,35 @@ public class AttendanceAutomationService {
             eligibilityStatus = examEligibility < CRITICAL_THRESHOLD ? "critical" : "warning";
         }
 
-        // 6. Save today's snapshot to database (recorded in MySQL)
+        // 6. Save today's snapshot to database (deduplicated per day)
         try {
-            jdbcTemplate.update(
-                    "INSERT INTO attendance_history " +
-                            "(student_pin, snapshot_date, current_standing_percentage, exam_eligibility_percentage, " +
-                            "present_days, working_days, exams_working_days, created_at) " +
-                            "VALUES (?, ?, ?, ?, ?, ?, ?, NOW())",
-                    pin, LocalDate.now(), currentStanding, examEligibility,
-                    numberOfDaysPresent, workingDays, examsWorkingDays
+            LocalDate today = LocalDate.now();
+            Integer existingToday = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM attendance_history WHERE student_pin = ? AND snapshot_date = ?",
+                    Integer.class,
+                    pin,
+                    today
             );
-            System.out.println("    [" + pin + "] Attendance snapshot saved to attendance_history");
+            if (existingToday == null || existingToday == 0) {
+                jdbcTemplate.update(
+                        "INSERT INTO attendance_history " +
+                                "(student_pin, snapshot_date, current_standing_percentage, exam_eligibility_percentage, " +
+                                "present_days, working_days, exams_working_days, created_at) " +
+                                "VALUES (?, ?, ?, ?, ?, ?, ?, NOW())",
+                        pin, today, currentStanding, examEligibility,
+                        numberOfDaysPresent, workingDays, examsWorkingDays
+                );
+                System.out.println("    [" + pin + "] Attendance snapshot saved to attendance_history");
+            }
         } catch (Exception dbEx) {
             System.err.println("    [" + pin + "] Failed to insert attendance snapshot: " + dbEx.getMessage());
         }
 
-        // Also synchronize main attendance table in MySQL
+        // Also synchronize main attendance table in MySQL (upsert if missing)
         try {
             boolean isRisk = examEligibility < TARGET_PERCENTAGE;
-            jdbcTemplate.update(
+            int absentDays = Math.max(0, workingDays - numberOfDaysPresent);
+            int updatedRows = jdbcTemplate.update(
                     "UPDATE attendance SET " +
                             "working_days = ?, " +
                             "present_days = ?, " +
@@ -245,7 +331,7 @@ public class AttendanceAutomationService {
                             "WHERE student_pin = ?",
                     workingDays,
                     numberOfDaysPresent,
-                    Math.max(0, workingDays - numberOfDaysPresent),
+                    absentDays,
                     examsWorkingDays,
                     currentStanding,
                     examEligibility,
@@ -253,6 +339,24 @@ public class AttendanceAutomationService {
                     tableItem.toString(),
                     pin
             );
+            if (updatedRows == 0) {
+                jdbcTemplate.update(
+                        "INSERT INTO attendance " +
+                                "(student_pin, working_days, present_days, absent_days, exams_working_days, " +
+                                "current_standing_percentage, exam_eligibility_percentage, consecutive_absent_days, " +
+                                "is_detention_risk, last_synced_at, raw_summary_json, created_at, updated_at) " +
+                                "VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, NOW(), ?, NOW(), NOW())",
+                        pin,
+                        workingDays,
+                        numberOfDaysPresent,
+                        absentDays,
+                        examsWorkingDays,
+                        currentStanding,
+                        examEligibility,
+                        isRisk,
+                        tableItem.toString()
+                );
+            }
             System.out.println("    [" + pin + "] Updated main attendance table in MySQL");
         } catch (Exception dbEx) {
             System.err.println("    [" + pin + "] Failed to update attendance table: " + dbEx.getMessage());
